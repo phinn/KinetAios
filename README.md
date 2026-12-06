@@ -9,6 +9,7 @@
 [![Discussions](https://img.shields.io/github/discussions/phinn/KinetAios)](https://github.com/phinn/KinetAios/discussions)
 [![Good First Issues](https://img.shields.io/badge/-good%20first%20issues-7057ff)](https://github.com/phinn/KinetAios/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 [![Mac App Store](https://img.shields.io/badge/Download_on_the-Mac_App_Store-007AFF)](https://apps.apple.com/app/id6809450051)
+[![phinn/KinetAios MCP server](https://glama.ai/mcp/servers/phinn/KinetAios/badges/score.svg)](https://glama.ai/mcp/servers/phinn/KinetAios)
 
 > 🌐 **[Website → https://phinn.github.io/KinetAios/](https://phinn.github.io/KinetAios/)**
 
