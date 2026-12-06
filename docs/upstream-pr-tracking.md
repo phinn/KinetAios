@@ -1,5 +1,11 @@
 # KinetAios 上游 PR 追踪表
 
+> **12-06 盘点(最新)**: GitHub search `author:phinn type:pr` = **52 个**(脚本 `scripts/pr_stats.py`)。**27 open / 6 merged / 19 closed**,较 11-04 基线(30 个)+22。盘点脚本已入库:`scripts/pr_stats.py`(统计+全 open 列表)、`scripts/pr_closed_reasons.py`(关闭原因取证)、`scripts/pr_winget_status.py`、`scripts/pr_winget_bump.py`。本次已执行动作:
+> - **winget #475205**: 仍全绿排队(Azure-Pipeline-Passed / Validation-Completed / New-Package),11-10 后零动静。⚠️ **12-09 满 30 天无活动自动关闭线**(4.0.3 即此死法)——已于 12-06 贴 bump 评论刷新时间戳([评论](https://github.com/microsoft/winget-pkgs/pull/475205#issuecomment-7456000620)),下个警戒点 01-05 前再 bump
+> - **indiedeveloper-org #6**: ✅ **MERGED 2026-11-26**(phinn profile 收录,22 apps 口径未被挑)
+> - **punkpeye #14667**: 11-17/11-24 maintainer 两条 triage 给了合并条件 → 查证 Glama 评分**早已满足**(B 级、已 claim),缺的只是回链 badge → 已通过 Contents API 给 phinn/KinetAios(GitHub 开源版仓)README 加 Glama score badge(commit e510af1),并在 PR 回复两条件均已满足([评论](https://github.com/punkpeye/awesome-mcp-servers/pull/14667#issuecomment-7456143562)),等重排
+> - 关闭取证: FlorianBruniaux #102(降,星数不够16★/2 contributors)、#100(dup)、Shubhamsaboo #1293/#1286(RN 文档缺外部证据被拒,拒因=README 需独立第三方引用)、hol-guard #8135(转 intake #8285→已 merge 并可 claim publisher 页)、codeburn #1538/#1540(9 月自弃)。**kills/awesome-harness #270 与 hol-guard #8135 主题撞车——#270 已无人问津,不追加投入**
+>
 > 更新: 2026-11-04 全量盘点 | 仓库: phinn/KinetAios (v4.0.6)
 > 盘点口径: GitHub search `author:phinn type:pr` = **30 个 PR**(11-04 扫描)。此前档案只记了 14 个,漏 1 个 MERGED(yzfly #586)和 9 个沉默 open。**每季度全量扫一次,日常只盯「下一步动作」**。刷新脚本已入库: `docs/scripts/pr_all.py`(search API 翻页)+ `docs/scripts/diag14.py`(mergeable_state+仓吞吐),token 走 git credential(osxkeychain)
 
