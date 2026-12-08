@@ -1,0 +1,241 @@
+// 桌面宠物(pet):透明置顶小窗,头/眼跟随鼠标,表情随 Agent 状态变化。
+// Desktop pet: a transparent always-on-top window whose head/eyes track the cursor
+// and whose expression follows the Agent state.
+//
+// 设计要点 / Design notes:
+// - 窗口默认 setIgnoreMouseEvents(true, { forward: true })(仅 macOS 支持转发):宠物身上
+//   的鼠标事件穿透到下层窗口,不挡桌面操作;forward 让渲染层仍能收到 mousemove,
+//   据此在「光标进入宠物身形」时切回可交互(可拖动),离开再恢复穿透。
+// - 不走 preload:宠物窗不需要任何主进程能力(状态由主进程 webContents.send 推过来),
+//   和 splash 一样是纯展示窗,攻击面最小。
+// - 鼠标轮询在主进程用 screen.getCursorScreenPoint() 而不是渲染层 mousemove:
+//   光标在宠物窗外时渲染层收不到事件,但转头必须仍然工作。
+// - 拖动:渲染层 pointerdown → ipc 'pet-drag-start' 记下光标/窗口原位,pointerup → 'pet-drag-end'。
+//   拖动期间每帧 setPosition(原位 + 光标位移),与渲染层像素无关,缩放安全。
+import { BrowserWindow, ipcMain, screen } from 'electron';
+import path from 'node:path';
+import { getSettings, saveSettings } from './settings';
+import { t } from '../shared/i18n';
+
+// 宠物窗尺寸(与 renderer/pet.ts 的 SVG viewBox 对齐;改尺寸必须同步改渲染层 CSS)。
+// Pet window size — must match the SVG viewBox in renderer/pet.ts.
+export const PET_W = 180;
+export const PET_H = 190;
+
+// 轮询频率:80ms 足够顺滑(眼睛/头部转动有 CSS 过渡兜底),CPU 可忽略。
+// Poll rate: 80ms is smooth enough (CSS transitions smooth the head/eye motion).
+const POLL_MS = 80;
+
+// 状态类型:主进程把 AgentEvent 折叠成 PetState 推给窗口,渲染层按状态画表情。
+// Pet state — the renderer draws an expression per state.
+export type PetState = 'idle' | 'thinking' | 'working' | 'done' | 'error';
+
+let petWin: BrowserWindow | null = null;
+let timer: ReturnType<typeof setInterval> | null = null;
+// 当前状态:关掉再开宠物窗时沿用(不丢"正在工作"的上下文)。
+// Current state: remembered across hide/show so reopening keeps the live context.
+let curState: PetState = 'idle';
+
+// ── 拖动状态机 / Drag state machine ──────────────────────────────────
+// dragStartScreen = pointerdown 时光标屏幕坐标;dragStartWin = 当时窗口位置。
+// 每帧新位置 = 窗口原位置 + (光标现在 - 光标当时),与渲染层像素无关,缩放安全。
+// New window pos = original window pos + (cursor now − cursor then). DIP-safe.
+let dragStartScreen: { x: number; y: number } | null = null;
+let dragStartWin: { x: number; y: number } | null = null;
+
+/** 创建宠物窗 / Create the pet window. */
+export function createPet(): void {
+  if (petWin && !petWin.isDestroyed()) return;
+  const win = new BrowserWindow({
+    width: PET_W,
+    height: PET_H,
+    frame: false,
+    resizable: false,
+    movable: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    transparent: true,
+    show: false,
+    // mac:不出现在 Mission Control / 应用切换里。
+    // (跳过 expose 不在 BrowserWindow 可选项里,靠 skipTaskbar + setAlwaysOnTop level)
+    webPreferences: {
+      // 与主窗同一份 preload(sandbox + contextIsolation),只多暴露 window.kinetPet:
+      // 收 pet-eyes/pet-state,发 pet-drag-start/end、pet-open。无 Node 能力。
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  // mac: 所有桌面可见 + 浮在全屏 App 之上。'floating' 比 'screen-saver' 温和:
+  // 仍在菜单栏/其它 floating 窗之下,不抢全屏注意。
+  win.setAlwaysOnTop(true, 'floating');
+  // 初始位置:主屏右下角,离边缘 24px。
+  const d = screen.getPrimaryDisplay();
+  const x = d.workArea.x + d.workArea.width - PET_W - 24;
+  const y = d.workArea.y + d.workArea.height - PET_H - 24;
+  win.setPosition(x, y, false);
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.loadFile(path.join(__dirname, '..', 'renderer', 'pet.html'));
+  win.on('closed', () => { petWin = null; stopPolling(); });
+  win.webContents.on('did-finish-load', () => {
+    sendState(curState);
+  });
+  petWin = win;
+  registerPetIpc();
+}
+
+// ── 宠物窗专用 IPC(幂等注册)/ Pet-window IPC (idempotent) ─────────
+let ipcRegistered = false;
+function registerPetIpc(): void {
+  if (ipcRegistered) return;
+  ipcRegistered = true;
+  ipcMain.on('pet-drag-start', () => {
+    if (!petWin || petWin.isDestroyed()) return;
+    const cur = screen.getCursorScreenPoint();
+    dragStartScreen = { x: cur.x, y: cur.y };
+    dragStartWin = petWin.getBounds();
+    petWin.setIgnoreMouseEvents(false); // 拖动中必须可交互
+  });
+  ipcMain.on('pet-drag-end', () => {
+    dragStartScreen = null;
+    // 不在这里恢复穿透:下一帧 tick 按 inside 判定,光标仍在宠物上时保持可点。
+  });
+  ipcMain.on('pet-open', () => {
+    petOpenCallback?.();
+  });
+}
+
+// 双击宠物 → 打开主窗:由 main.ts 注入(避免 pet.ts 反向依赖 main.ts)。
+// Double-click → show the dashboard; injected by main.ts to avoid a circular import.
+let petOpenCallback: (() => void) | null = null;
+export function setPetOpenCallback(fn: () => void): void {
+  petOpenCallback = fn;
+}
+
+/** 显示宠物窗(不存在则创建)。Show the pet window (creating it if needed). */
+export function showPet(): void {
+  if (!petWin || petWin.isDestroyed()) createPet();
+  if (!petWin) return;
+  petWin.show();
+  startPolling();
+}
+
+/** 隐藏宠物窗(窗口保留,状态不丢)。Hide the pet window (kept alive, state preserved). */
+export function hidePet(): void {
+  if (petWin && !petWin.isDestroyed()) petWin.hide();
+  stopPolling();
+}
+
+/** 宠物开关:开 → 显示,关 → 隐藏。Toggle the pet on/off. */
+export function togglePet(): void {
+  if (isPetVisible()) hidePet();
+  else showPet();
+}
+
+/** 宠物当前是否可见 / Whether the pet is currently visible. */
+export function isPetVisible(): boolean {
+  return !!petWin && !petWin.isDestroyed() && petWin.isVisible();
+}
+
+/** 根据设置启动/关闭宠物(启动时 + 设置变更时调)。Apply pet on/off from settings. */
+export function applyPetSetting(): void {
+  if (getSettings().petEnabled) showPet();
+  else hidePet();
+}
+
+/** 开关并落盘(托盘/快捷入口用;与设置页改 petEnabled 等价)。
+ *  Toggle and persist (tray/shortcuts); equivalent to editing petEnabled in settings. */
+export function setPetEnabled(on: boolean): void {
+  const s = getSettings();
+  if (s.petEnabled === on) return;
+  saveSettings({ ...s, petEnabled: on });
+  applyPetSetting();
+}
+
+/** 推送状态到宠物窗 / Push a state to the pet window. */
+function sendState(st: PetState): void {
+  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet-state', st);
+}
+
+function startPolling(): void {
+  if (timer) return;
+  timer = setInterval(tick, POLL_MS);
+}
+
+function stopPolling(): void {
+  if (timer) { clearInterval(timer); timer = null; }
+}
+
+/** 一帧轮询:读光标 → 推送 eyes 坐标(相对宠物头中心的 DIP 偏移)→ 处理拖动/穿透。 */
+function tick(): void {
+  const win = petWin;
+  if (!win || !win.isDestroyed() || !win.isVisible()) return;
+  const cursor = screen.getCursorScreenPoint();
+  const pt = computeTick(win.getBounds(), cursor);
+  // 拖动中:不转头(头跟着拖动方向小幅倾斜由渲染层自己处理)。
+  // While dragging: head tracking pauses (the renderer tilts by drag direction itself).
+  if (dragStartScreen && dragStartWin) {
+    const nb = {
+      x: dragStartWin!.x + (cursor.x - dragStartScreen.x),
+      y: dragStartWin!.y + (cursor.y - dragStartScreen.y),
+    };
+    win.setPosition(nb.x, nb.y, false);
+    return;
+  }
+  // 光标进入宠物矩形 → 关穿透(可点);离开 → 开穿透(不挡桌面)。
+  // Cursor inside the pet rect → interactive; outside → click-through.
+  win.setIgnoreMouseEvents(!pt.inside, { forward: true });
+  if (pt.inside) {
+    // 相对宠物头中心的偏移(归一化到 -1..1,按窗口半宽/半高)。
+    // Offset from head center, normalized to -1..1 by half window size.
+    win.webContents.send('pet-eyes', { x: pt.hx, y: pt.hy });
+  }
+}
+
+/** AgentEvent → PetState 映射(纯函数,导出供测试)。
+ *  token → thinking(正文流式);tool_start/tool → working;done → done;error → error。
+ *  Map an AgentEvent to a PetState (pure; exported for tests). */
+export function petStateFromEvent(ev: { type: string }): PetState {
+  switch (ev.type) {
+    case 'token':
+    case 'status':
+      return 'thinking';
+    case 'tool_start':
+    case 'tool':
+      return 'working';
+    case 'done':
+      return 'done';
+    case 'error':
+      return 'error';
+    default:
+      return curState;
+  }
+}
+
+/** 一帧轮询核心(纯函数,导出供测试):返回头中心相对光标的归一化偏移 + 是否命中矩形。 */
+export function computeTick(
+  b: { x: number; y: number; width: number; height: number },
+  cursor: { x: number; y: number },
+): { hx: number; hy: number; inside: boolean } {
+  const headCx = b.x + b.width / 2;
+  const headCy = b.y + b.height * 0.42; // 头中心在窗口上半部(与 SVG 对齐)
+  // 向量 = 光标 - 头中心;按窗口半宽/半高归一化,渲染层再乘一个视觉增益。
+  const hx = (cursor.x - headCx) / (b.width / 2);
+  const hy = (cursor.y - headCy) / (b.height / 2);
+  const inside = cursor.x >= b.x && cursor.x <= b.x + b.width && cursor.y >= b.y && cursor.y <= b.y + b.height;
+  return { hx, hy, inside };
+}
+
+/** 收到 AgentEvent:折叠成状态并推送。Call from the main emitter for every agent event. */
+export function petOnAgentEvent(ev: { type: string }): void {
+  const st = petStateFromEvent(ev);
+  curState = st;
+  sendState(st);
+}
+
+/** 语言:渲染层用 <html lang> 自带文案,这里只给窗口标题(屏幕阅读器/调试用)。 */
+export function petWindowTitle(lang: string): string {
+  return t(lang as Parameters<typeof t>[0], 'pet.title');
+}

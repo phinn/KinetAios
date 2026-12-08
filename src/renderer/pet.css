@@ -1,0 +1,79 @@
+/* 桌面宠物样式 / Desktop pet styles.
+   窗口透明,身形全由 SVG 绘制;这里只管重置 + 头部/眼睛的过渡动画。 */
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  /* 文字/图标不参与选择(纯装饰窗) */
+  user-select: none;
+  -webkit-user-select: none;
+}
+#pet {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  cursor: grab;
+}
+#pet.dragging { cursor: grabbing; }
+
+/* 头部:跟随鼠标做小幅旋转 + 平移(主进程 80ms 推一次,这里用过渡抹平)。
+   Head: small rotate + translate toward the cursor; transitions smooth the 80ms ticks. */
+.pet-head {
+  transform-origin: 90px 78px; /* 脖子枢轴 / neck pivot */
+  transition: transform 160ms ease-out;
+}
+/* 眼睛:瞳孔在眼眶内偏移 / Pupils shift inside the sockets. */
+.pet-pupil {
+  transition: transform 120ms ease-out;
+}
+/* 眨眼:eyelid scaleY 0→1→0,默认隐藏 / Blink: eyelid scaleY. */
+.pet-eyelid {
+  transform-origin: center;
+  transform: scaleY(0);
+  transition: transform 90ms ease-in;
+}
+.pet-blink .pet-eyelid { transform: scaleY(1); }
+
+/* 身体空闲呼吸 / Idle breathing. */
+.pet-body {
+  transform-origin: 90px 150px;
+  animation: pet-breathe 3.2s ease-in-out infinite;
+}
+@keyframes pet-breathe {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(1.025); }
+}
+
+/* 悬浮:整个宠物缓慢上下浮动 / Gentle float. */
+.pet-float {
+  animation: pet-float 4.5s ease-in-out infinite;
+}
+@keyframes pet-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
+
+/* ── 状态表情 / State expressions ───────────────────────────────── */
+/* thinking:眼睛眯起 + 头顶转圈小点 */
+.pet-thinking .pet-pupil { transform: scaleY(0.55); }
+.pet-thinking .pet-gear { opacity: 1; animation: pet-spin 1.1s linear infinite; }
+@keyframes pet-spin { to { transform: rotate(360deg); } }
+
+/* working:眼睛看右下(盯工具输出)+ 身体轻微前倾 */
+.pet-working .pet-head { filter: brightness(1.06); }
+.pet-working .pet-gear { opacity: 1; animation: pet-spin 0.6s linear infinite; }
+
+/* done:眼睛弯成笑眼 + 头顶小对勾 */
+.pet-done .pet-pupil { transform: scaleY(0.35); }
+.pet-done .pet-mouth { d: path("M78 108 Q90 118 102 108"); }
+
+/* error:眼睛变 X + 头顶感叹号 */
+.pet-error .pet-pupil { transform: scaleY(0.35); }
+.pet-error .pet-gear { opacity: 0; }
+
+/* 眨眼计时:每 3-7 秒随机眨一次(由 JS 控制 .pet-blink) */
