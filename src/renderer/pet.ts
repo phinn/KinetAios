@@ -123,8 +123,20 @@ function scheduleBlink(): void {
 }
 scheduleBlink();
 
+// ── 悬停 → 穿透切换 / Hover → click-through toggle ──
+// 窗口默认鼠标穿透(不挡桌面),但 forward 模式下 mousemove 仍能到这里。所以用 mousemove
+// 判定「光标在身形上」并通知主进程关穿透——必须在用户按下之前完成,否则 mousedown 会穿到
+// 下层窗口,拖动永远触发不了。
+// The window is click-through by default, yet mousemove still reaches us (forward mode). Use it
+// to tell main when the cursor is over the body, so click-through is OFF before the user presses —
+// otherwise mousedown lands on the window below and the drag never starts.
+root.addEventListener('mousemove', () => window.kinetPet?.hover(true));
+root.addEventListener('mouseleave', () => {
+  if (!dragging) window.kinetPet?.hover(false);
+});
+
 // ── 拖动 / Drag ──
-// 按下 → 通知主进程开始拖(主进程轮询光标位移移动窗口);松开 → 结束。
+// 按下 → 通知主进程开始拖(主进程按光标位移移动窗口);松开 → 结束。
 // Pointer down → tell main to start dragging (main moves the window by cursor delta); up → end.
 let dragging = false;
 root.addEventListener('pointerdown', (e) => {
@@ -150,6 +162,7 @@ declare global {
     kinetPet?: {
       onEyes(cb: (p: { x: number; y: number }) => void): void;
       onState(cb: (s: PetState) => void): void;
+      hover(inside: boolean): void;
       dragStart(): void;
       dragEnd(): void;
       open(): void;

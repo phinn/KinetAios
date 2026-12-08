@@ -4,8 +4,13 @@
 //
 // 设计要点 / Design notes:
 // - 窗口默认 setIgnoreMouseEvents(true, { forward: true })(仅 macOS 支持转发):宠物身上
-//   的鼠标事件穿透到下层窗口,不挡桌面操作;forward 让渲染层仍能收到 mousemove,
-//   据此在「光标进入宠物身形」时切回可交互(可拖动),离开再恢复穿透。
+//   的鼠标事件穿透到下层窗口,不挡桌面操作。
+// - 穿透切换由渲染层 mousemove 实时驱动,不靠主进程轮询:forward 只转发 mousemove(不转发
+//   mousedown),所以必须在「光标进入身形」的第一次 mousemove 就把穿透关掉,用户随后按下才
+//   不会穿到下层窗口。轮询 80ms 才切换的话,按下先于切换 = down 事件丢失 = 拖不动。
+//   Click-through toggling is driven by renderer mousemove, not the poll loop: forward only
+//   forwards mousemove (never mousedown), so the first mousemove inside the body must already
+//   disable click-through, or the user's press lands on the window below and the drag never starts.
 // - 不走 preload:宠物窗不需要任何主进程能力(状态由主进程 webContents.send 推过来),
 //   和 splash 一样是纯展示窗,攻击面最小。
 // - 鼠标轮询在主进程用 screen.getCursorScreenPoint() 而不是渲染层 mousemove:
@@ -91,16 +96,26 @@ let ipcRegistered = false;
 function registerPetIpc(): void {
   if (ipcRegistered) return;
   ipcRegistered = true;
+  // 渲染层 mousemove 进入身形 → 立即关穿透(forward 模式下 mousemove 能到渲染层,
+  // mousedown 不能,所以必须在按下前完成切换)。
+  // Renderer mousemove entered the body → disable click-through right away.
+  ipcMain.on('pet-hover', (_e, inside: boolean) => {
+    if (!petWin || petWin.isDestroyed() || dragStartScreen) return;
+    petWin.setIgnoreMouseEvents(!inside, { forward: true });
+  });
   ipcMain.on('pet-drag-start', () => {
     if (!petWin || petWin.isDestroyed()) return;
     const cur = screen.getCursorScreenPoint();
     dragStartScreen = { x: cur.x, y: cur.y };
     dragStartWin = petWin.getBounds();
-    petWin.setIgnoreMouseEvents(false); // 拖动中必须可交互
+    petWin.setIgnoreMouseEvents(false); // 拖动全程锁定不穿透
   });
   ipcMain.on('pet-drag-end', () => {
     dragStartScreen = null;
-    // 不在这里恢复穿透:下一帧 tick 按 inside 判定,光标仍在宠物上时保持可点。
+    // 松开后按光标实际位置恢复:仍在身形上保持可点,否则开穿透。
+    if (!petWin || petWin.isDestroyed()) return;
+    const pt = computeTick(petWin.getBounds(), screen.getCursorScreenPoint());
+    petWin.setIgnoreMouseEvents(!pt.inside, { forward: true });
   });
   ipcMain.on('pet-open', () => {
     // 宠物窗是 alwaysOnTop 的 key 窗口;从它直接 focus 主窗,macOS 会在焦点过渡时
@@ -181,8 +196,8 @@ function tick(): void {
   if (!win || !win.isDestroyed() || !win.isVisible()) return;
   const cursor = screen.getCursorScreenPoint();
   const pt = computeTick(win.getBounds(), cursor);
-  // 拖动中:不转头(头跟着拖动方向小幅倾斜由渲染层自己处理)。
-  // While dragging: head tracking pauses (the renderer tilts by drag direction itself).
+  // 拖动中:按光标位移移动窗口;穿透由 dragStart 锁定为「不穿透」,这里不碰。
+  // While dragging: move the window by cursor delta; click-through stays locked off.
   if (dragStartScreen && dragStartWin) {
     const nb = {
       x: dragStartWin!.x + (cursor.x - dragStartScreen.x),
@@ -191,9 +206,6 @@ function tick(): void {
     win.setPosition(nb.x, nb.y, false);
     return;
   }
-  // 光标进入宠物矩形 → 关穿透(可点);离开 → 开穿透(不挡桌面)。
-  // Cursor inside the pet rect → interactive; outside → click-through.
-  win.setIgnoreMouseEvents(!pt.inside, { forward: true });
   if (pt.inside) {
     // 相对宠物头中心的偏移(归一化到 -1..1,按窗口半宽/半高)。
     // Offset from head center, normalized to -1..1 by half window size.

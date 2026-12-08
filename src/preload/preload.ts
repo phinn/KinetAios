@@ -376,6 +376,9 @@ contextBridge.exposeInMainWorld('kinetPet', {
     ipcRenderer.removeAllListeners('pet-state');
     ipcRenderer.on('pet-state', (_e: IpcRendererEvent, s) => cb(s));
   },
+  // 光标进入/离开身形 → 主进程切换穿透(必须在按下前完成,见 main/pet.ts)。
+  // Cursor entered / left the body → main toggles click-through (must happen before press).
+  hover: (inside: boolean) => ipcRenderer.send('pet-hover', inside),
   dragStart: () => ipcRenderer.send('pet-drag-start'),
   dragEnd: () => ipcRenderer.send('pet-drag-end'),
   open: () => ipcRenderer.send('pet-open'),
