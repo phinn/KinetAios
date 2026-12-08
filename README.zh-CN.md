@@ -56,6 +56,7 @@ OrcaRouter | orcarouter provider | orcarouter 预设 | LLM 网关
 | 跨引擎记忆(一个用户画像,所有引擎共享) | ✅ | — | — | — | — |
 | 多并行会话 | ✅ | — | ✅ | — | ✅ |
 | 全局热键 + 快速面板 | ✅ | — | — | — | — |
+| 桌面宠物(头眼跟随鼠标,表情随 Agent 状态变化) | ✅ | — | — | — | — |
 | 自动扫描 MCP / Skills / Agents | ✅ | ✅ | — | — | — |
 | 项目规则(AGENTS / CLAUDE / KINET) | ✅ | — | — | ✅ | ✅ |
 | 内置 MCP Server(远程 agent 控制) | ✅ | — | — | — | — |

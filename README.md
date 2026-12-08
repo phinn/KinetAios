@@ -48,6 +48,7 @@ Most AI clients lock you into one provider, drop context when you switch engines
 | Cross-engine memory (one user profile shared by all engines) | ✅ | — | — | — | — |
 | Multiple parallel sessions | ✅ | — | ✅ | — | ✅ |
 | Global hotkey + quick panel | ✅ | — | — | — | — |
+| Desktop pet (eyes track cursor, expression follows Agent state) | ✅ | — | — | — | — |
 | Auto-scan MCP / Skills / Agents | ✅ | ✅ | — | — | — |
 | Project rules (AGENTS / CLAUDE / KINET) | ✅ | — | — | ✅ | ✅ |
 | Built-in MCP Server (remote agent control) | ✅ | — | — | — | — |
