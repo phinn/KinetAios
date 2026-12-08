@@ -12,7 +12,7 @@
 //   光标在宠物窗外时渲染层收不到事件,但转头必须仍然工作。
 // - 拖动:渲染层 pointerdown → ipc 'pet-drag-start' 记下光标/窗口原位,pointerup → 'pet-drag-end'。
 //   拖动期间每帧 setPosition(原位 + 光标位移),与渲染层像素无关,缩放安全。
-import { BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import path from 'node:path';
 import { getSettings, saveSettings } from './settings';
 import { t } from '../shared/i18n';
@@ -103,6 +103,13 @@ function registerPetIpc(): void {
     // 不在这里恢复穿透:下一帧 tick 按 inside 判定,光标仍在宠物上时保持可点。
   });
   ipcMain.on('pet-open', () => {
+    // 宠物窗是 alwaysOnTop 的 key 窗口;从它直接 focus 主窗,macOS 会在焦点过渡时
+    // 对主窗触发一次 zoom(缩成最小尺寸,看起来像"点了只会缩小")。
+    // 先把 app 整体激活(与点 dock 图标同效),再打开主窗 —— 不从宠物窗直接抢焦点。
+    // The pet is an always-on-top key window; focusing the dashboard straight from it
+    // makes macOS zoom the dashboard to its min size on the focus transition. Activate
+    // the app first (same as clicking the dock icon), then open the dashboard.
+    if (process.platform === 'darwin') app.focus({ steal: true });
     petOpenCallback?.();
   });
 }
