@@ -1,0 +1,58 @@
+// 桌面宠物回归:穿透/拖动链路的纯函数契约。
+// 背景(2026-12-08 实测):旧版靠 80ms 轮询切穿透,macOS forward 模式只转发 mousemove 不转发
+// mousedown,用户按下先于切换 → down 穿到下层窗口 → 拖不动。修法:渲染层 mousemove 实时驱动
+// pet-hover 关穿透,dragEnd 用 computeTick 的 inside 决定是否恢复穿透。这里锁住 inside 判定
+// 与状态映射,防止回退。
+// Desktop pet regression: pure contracts behind the click-through / drag path.
+import { assert, test, run } from './harness';
+import { computeTick, petStateFromEvent, PET_W, PET_H } from '../../src/main/pet';
+
+const bounds = { x: 1000, y: 600, width: PET_W, height: PET_H };
+
+test('computeTick: 光标在头中心(W/2, H·0.42)→ inside=true 且零偏移', () => {
+  const r = computeTick(bounds, { x: 1000 + PET_W / 2, y: 600 + PET_H * 0.42 });
+  assert.equal(r.inside, true);
+  assert.equal(r.hx, 0);
+  assert.equal(r.hy, 0);
+});
+
+test('computeTick: 头中心在窗口 42% 高度(与 SVG 头部对齐),几何中心 hy 为正', () => {
+  // 光标在几何中心(比头中心低)→ hy > 0(眼睛向下看)。改 SVG 头部位置时此值必须同步。
+  const r = computeTick(bounds, { x: 1000 + PET_W / 2, y: 600 + PET_H / 2 });
+  assert.ok(r.hy > 0.1 && r.hy < 0.2, `hy=${r.hy}`);
+});
+
+test('computeTick: 光标贴边(含边界)→ inside=true', () => {
+  assert.equal(computeTick(bounds, { x: 1000, y: 600 }).inside, true);
+  assert.equal(computeTick(bounds, { x: 1000 + PET_W, y: 600 + PET_H }).inside, true);
+});
+
+test('computeTick: 光标出界 1px → inside=false(dragEnd 据此恢复穿透)', () => {
+  assert.equal(computeTick(bounds, { x: 999, y: 600 + 50 }).inside, false);
+  assert.equal(computeTick(bounds, { x: 1000 + PET_W + 1, y: 600 + 50 }).inside, false);
+  assert.equal(computeTick(bounds, { x: 1000 + 50, y: 599 }).inside, false);
+});
+
+test('computeTick: 窗口外的偏移按半宽/半高归一化,可超过 1(头看向远处)', () => {
+  // 光标 x 距头中心 2.5W → / (W/2) = 5;与头中心同高 → hy=0。
+  const r = computeTick(bounds, { x: 1000 + PET_W * 3, y: 600 + PET_H * 0.42 });
+  assert.equal(r.hx, 5);
+  assert.equal(r.hy, 0);
+  assert.equal(r.inside, false);
+});
+
+test('petStateFromEvent: token/status→thinking, tool→working, done→done, error→error', () => {
+  assert.equal(petStateFromEvent({ type: 'token' }), 'thinking');
+  assert.equal(petStateFromEvent({ type: 'status' }), 'thinking');
+  assert.equal(petStateFromEvent({ type: 'tool_start' }), 'working');
+  assert.equal(petStateFromEvent({ type: 'tool' }), 'working');
+  assert.equal(petStateFromEvent({ type: 'done' }), 'done');
+  assert.equal(petStateFromEvent({ type: 'error' }), 'error'); // 曾被错映射成 done
+});
+
+test('petStateFromEvent: 未知事件保持当前状态', () => {
+  assert.equal(petStateFromEvent({ type: 'cost' }), 'idle');
+  assert.equal(petStateFromEvent({ type: 'sessionStarted' }), 'idle');
+});
+
+run();
