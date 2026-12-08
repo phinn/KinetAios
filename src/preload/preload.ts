@@ -364,7 +364,7 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 contextBridge.exposeInMainWorld('kinet', api);
 
 // 桌面宠物窗专用桥(pet.html 加载同一份 preload,只用到这几个):
-// ← pet-eyes/pet-state 主进程推送;→ pet-drag-start/end 拖动;pet-open 双击打开主窗。
+// ← pet-eyes/pet-state 主进程推送;→ pet-drag-start/end 拖动;pet-open 双击切换主窗显隐。
 // Pet-window bridge (pet.html loads this same preload and only uses these):
 // ← pet-eyes/pet-state pushed by main; → pet-drag-start/end; pet-open = show dashboard.
 contextBridge.exposeInMainWorld('kinetPet', {

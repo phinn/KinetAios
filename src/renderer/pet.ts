@@ -2,7 +2,7 @@
 // 通过 contextBridge 暴露的 window.kinetPet(见 preload.ts)与主进程通信:
 //   ← pet-eyes  { x, y }  头中心相对光标的归一化偏移(-1..1)
 //   ← pet-state PetState   idle | thinking | working | done | error
-//   → dragStart / dragEnd 拖动信号;open 双击打开主窗
+//   → dragStart / dragEnd 拖动信号;open 双击切换主窗显隐
 export {}; // 本文件无其它 import/export,显式声明为 module 让下方 declare global 生效
 //
 // Talks to main through the contextBridge-exposed window.kinetPet (see preload.ts):
@@ -164,7 +164,7 @@ if (window.kinetPet) {
   console.warn('[pet] preload missing: eye tracking disabled');
 }
 
-// 双击宠物 → 打开主窗。Double-click the pet → show the dashboard.
+// 双击宠物 → 切换主窗(可见→收起,否则→还原)。Double-click toggles the dashboard.
 root.addEventListener('dblclick', () => {
   window.kinetPet?.open();
 });

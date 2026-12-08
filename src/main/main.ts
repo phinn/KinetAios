@@ -1105,6 +1105,22 @@ function showDashboard(): void {
   dismissSplash(); // 主窗真的可见了才收 splash(含淡出;未启用时为空操作)
 }
 
+// 双击宠物 → 切换主窗:已在前台可见 → 按 closeBehavior 收起(最小化/托盘,quit 模式则只最小化,
+// 不真关);最小化/隐藏在托盘/尚未创建 → 还原并置前。
+// Double-click the pet toggles the dashboard: frontmost+visible → tuck away per closeBehavior
+// (never really quits); minimized / hidden in tray / not yet created → restore and focus.
+function toggleDashboardFromPet(): void {
+  const w = dashboardWin;
+  const visible = !!w && !w.isDestroyed() && w.isVisible() && !w.isMinimized();
+  if (visible) {
+    const mode = getSettings().closeBehavior ?? 'quit';
+    if (mode === 'tray') w.hide();
+    else w.minimize(); // quit 模式下也只最小化:双击宠物不该把 app 关掉
+    return;
+  }
+  showDashboard();
+}
+
 function showMemoryGraph(): void {
   if (memoryGraphWin && !memoryGraphWin.isDestroyed()) {
     memoryGraphWin.focus();
@@ -1606,8 +1622,8 @@ if (!gotLock) {
     createSplash();
     dashboardWin = createDashboard();
     tray = createTray();
-    // 桌面宠物:按设置启动;双击宠物 → 打开主窗。
-    setPetOpenCallback(() => showDashboard());
+    // 桌面宠物:按设置启动;双击宠物 → 切换主窗(前台可见→收起,最小化/托盘/未建→还原置前)。
+    setPetOpenCallback(() => toggleDashboardFromPet());
     applyPetSetting();
     // KINET_METRICS=1 启动即开用量看板(e2e/截图验证用,平时无感)。
     if (process.env.KINET_METRICS === '1') toggleMetricsWindow();
