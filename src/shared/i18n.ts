@@ -1172,6 +1172,10 @@ const ZH_CN: Dict = {
   // ---- main 层用户可见消息 ----
   'tray.show': '显示主窗口',
   'tray.quick': 'Quick 面板',
+  'tray.pet': '桌面宠物',
+  'pet.title': 'KinetAios 桌面宠物',
+  'settings.pet': '桌面宠物',
+  'settings.pet.desc': '桌面右下角的小机器人:头和眼睛会跟着鼠标转,表情随 Agent 状态变化(思考/执行/完成/报错)。可拖动,双击打开主窗。',
   'tray.quit': '退出',
   'readfile.outOfPath': '路径必须在工作目录内',
   'testConn.ok': '连接成功',
@@ -2674,6 +2678,10 @@ const EN: Dict = {
 
   'tray.show': 'Show main window',
   'tray.quick': 'Quick panel',
+  'tray.pet': 'Desktop pet',
+  'pet.title': 'KinetAios Pet',
+  'settings.pet': 'Desktop pet',
+  'settings.pet.desc': 'A little robot in the bottom-right corner: its head and eyes follow your cursor, and its expression tracks the Agent state (thinking / working / done / error). Drag to move; double-click to open the dashboard.',
   'tray.quit': 'Quit',
   'readfile.outOfPath': 'Path must be inside the working directory',
   'testConn.ok': 'Connection OK',
@@ -4166,6 +4174,10 @@ const ZH_TW: Dict = {
 
   'tray.show': '顯示主視窗',
   'tray.quick': 'Quick 面板',
+  'tray.pet': '桌面寵物',
+  'pet.title': 'KinetAios 桌面寵物',
+  'settings.pet': '桌面寵物',
+  'settings.pet.desc': '桌面右下角的小機器人:頭和眼睛會跟著滑鼠轉,表情隨 Agent 狀態變化(思考/執行/完成/報錯)。可拖動,雙擊打開主窗。',
   'tray.quit': '結束',
   'readfile.outOfPath': '路徑必須在工作目錄內',
   'testConn.ok': '連線成功',
@@ -5684,6 +5696,10 @@ const JA: Dict = {
 
   'tray.show': 'メインウィンドウを表示',
   'tray.quick': 'Quick パネル',
+  'tray.pet': 'デスクトップペット',
+  'pet.title': 'KinetAios ペット',
+  'settings.pet': 'デスクトップペット',
+  'settings.pet.desc': '画面右下の小さなロボット:頭と目がマウスを追い、エージェントの状態(思考/実行/完了/エラー)に合わせて表情が変わります。ドラッグで移動、ダブルクリックでメインウィンドウを開きます。',
   'tray.quit': '終了',
   'readfile.outOfPath': 'パスは作業ディレクトリ内である必要があります',
   'testConn.ok': '接続成功',

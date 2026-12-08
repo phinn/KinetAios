@@ -9,6 +9,7 @@ import { register as r_memory } from './memory';
 import { register as r_ai } from './ai';
 import { register as r_promo } from './promo';
 import { register as r_revenue } from './revenue';
+import { register as r_pet } from './pet'; // 手写域(桌面宠物),重跑生成器需保留
 
 export function register(): void {
   r_misc();
@@ -19,4 +20,5 @@ export function register(): void {
   r_ai();
   r_promo();
   r_revenue();
+  r_pet();
 }

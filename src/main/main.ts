@@ -352,6 +352,7 @@ function sendConversationNow(conv: Conversation): void {
 const emitter: TaskManagerEmitter = {
   emitEvent(convId, ev: AgentEvent) {
     safeSend(dashboardWin, 'agent-event', { convId, ev });
+    petOnAgentEvent(ev); // 桌面宠物表情跟随 Agent 状态 / pet expression follows agent state
     // P1: arena 渲染层从不监听 agent-event(arena.ts 零消费点),不發。
     // quick 开→show/关→destroy,无隐藏存活态:不可见即无人在看,跳过。
     if (quickWin && !quickWin.isDestroyed() && quickWin.isVisible() && !quickWin.isMinimized()) {
@@ -456,6 +457,7 @@ import { emitTeamEvent } from './team-events';
 import { deps } from './ipc/ctx';
 import { register as registerIpcModules } from './ipc/register';
 import { createSplash, dismissSplash, pluginSplashSnap, builtinSplashHtml, DASHBOARD_W, DASHBOARD_H } from './splash';
+import { applyPetSetting, petOnAgentEvent, setPetOpenCallback, togglePet } from './pet';
 export { emitTeamEvent };
 
 // ── P1 加固: 窗口导航防护(window-open / 跳转拦截面)──
@@ -1133,6 +1135,7 @@ function buildTrayMenu(lang: Lang): Menu {
     { label: t(lang, 'tray.show'), click: () => showDashboard() },
     { label: t(lang, 'tray.quick'), click: () => toggleQuick() },
     { label: t(lang, 'dash.title'), click: () => toggleMetricsWindow() },
+    { label: t(lang, 'tray.pet'), click: () => togglePet() },
     { type: 'separator' },
     { label: t(lang, 'tray.quit'), click: () => { quitting = true; app.quit(); } },
   ]);
@@ -1603,6 +1606,9 @@ if (!gotLock) {
     createSplash();
     dashboardWin = createDashboard();
     tray = createTray();
+    // 桌面宠物:按设置启动;双击宠物 → 打开主窗。
+    setPetOpenCallback(() => showDashboard());
+    applyPetSetting();
     // KINET_METRICS=1 启动即开用量看板(e2e/截图验证用,平时无感)。
     if (process.env.KINET_METRICS === '1') toggleMetricsWindow();
 

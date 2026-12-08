@@ -1,6 +1,7 @@
 import { app as __app } from 'electron';
 import __path from 'node:path';
 import { getBrand } from '../brand'; // ⚠️ 必须在这组 import 里:编译成 CJS 后 require 按声明顺序排放,
+import { applyPetSetting } from '../pet';
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, webContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -116,6 +117,8 @@ export function register(): void {
     s.goalFailover5hPct = Math.min(100, Math.max(50, Math.floor(norm(s.goalFailover5hPct, 100))));
     saveSettings(s);
     deps.rebuildTrayMenu(); // 语言切换后托盘菜单跟随
+    // 桌面宠物:设置页改 petEnabled 立即生效 / Apply pet on/off change immediately.
+    if (old.petEnabled !== s.petEnabled) applyPetSetting();
     // 记忆同步:配置变更 → 重置自动同步节流(新周期立即生效)
     void import('../memory-sync').then((m) => m.restartMemorySyncAuto());
     // 多机协作:remote server 配置变化 → 刷新 MCP 远程连接。

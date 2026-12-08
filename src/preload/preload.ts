@@ -71,6 +71,8 @@ const api: KinetAPI = {
   fileWrite: (abs, content) => ipcRenderer.invoke('file-write', abs, content),
   getBrand: () => ipcRenderer.invoke('get-brand'),
   quickSubmit: (text) => ipcRenderer.invoke('quick-submit', text),
+  // 桌面宠物:托盘/快捷入口切换开关 / Toggle the desktop pet.
+  petToggle: () => ipcRenderer.invoke('pet-toggle'),
   openDashboard: () => ipcRenderer.invoke('open-dashboard'),
   openFiles: (cwd) => ipcRenderer.invoke('open-files', cwd),
   openArena: (cwd) => ipcRenderer.invoke('open-arena', cwd),
@@ -360,3 +362,21 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 }
 
 contextBridge.exposeInMainWorld('kinet', api);
+
+// 桌面宠物窗专用桥(pet.html 加载同一份 preload,只用到这几个):
+// ← pet-eyes/pet-state 主进程推送;→ pet-drag-start/end 拖动;pet-open 双击打开主窗。
+// Pet-window bridge (pet.html loads this same preload and only uses these):
+// ← pet-eyes/pet-state pushed by main; → pet-drag-start/end; pet-open = show dashboard.
+contextBridge.exposeInMainWorld('kinetPet', {
+  onEyes: (cb: (p: { x: number; y: number }) => void) => {
+    ipcRenderer.removeAllListeners('pet-eyes');
+    ipcRenderer.on('pet-eyes', (_e: IpcRendererEvent, p) => cb(p));
+  },
+  onState: (cb: (s: string) => void) => {
+    ipcRenderer.removeAllListeners('pet-state');
+    ipcRenderer.on('pet-state', (_e: IpcRendererEvent, s) => cb(s));
+  },
+  dragStart: () => ipcRenderer.send('pet-drag-start'),
+  dragEnd: () => ipcRenderer.send('pet-drag-end'),
+  open: () => ipcRenderer.send('pet-open'),
+});

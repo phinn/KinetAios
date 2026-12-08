@@ -415,6 +415,9 @@ export type AppSettings = {
   memorySync: { remote: string; branch: string; autoSyncMinutes: number };
   // 启动动画: none=关 / default|orbit=内置款 / plugin:<name>=插件贡献。showMs=内置动画最短展示时长。
   splash: { kind: string; showMs: number };
+  // 桌面宠物:透明置顶小窗,头/眼跟随鼠标,表情随 Agent 状态变化(默认关)。
+  // Desktop pet: transparent always-on-top companion whose eyes track the cursor.
+  petEnabled: boolean;
   // ── 语音实时输入(Web Speech API)── 开启后语音按钮切到实时模式:
   // 说话时实时显示文字(VAD 检测静音后自动发送,无需手动点"发送")。
   // 默认关闭 — 走旧的 MediaRecorder 录音 → 转写 → 填入 composer 模式。
@@ -1177,6 +1180,8 @@ export interface KinetAPI {
     familyHidden?: boolean; familyUrl?: string; familyLabel?: string; familyLabelZh?: string;
   }>;
   quickSubmit(text: string): Promise<string>;
+  // 桌面宠物:开关/状态(主进程 pet.ts)。Toggle the desktop pet on/off.
+  petToggle(): Promise<{ visible: boolean }>;
   openDashboard(): Promise<void>;
   openFiles(cwd?: string): Promise<void>;
   openArena(cwd?: string): Promise<void>;
