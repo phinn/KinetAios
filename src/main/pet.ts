@@ -178,7 +178,16 @@ export function setPetEnabled(on: boolean): void {
 
 /** 推送状态到宠物窗 / Push a state to the pet window. */
 function sendState(st: PetState): void {
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet-state', st);
+  const win = petWin;
+  if (!win || win.isDestroyed()) return;
+  // 窗口对象存活 ≠ webContents 可用:关闭/重载/渲染进程退出的瞬间,
+  // webContents 可能已被回收成 undefined,直接 .send 会抛
+  // "Cannot read properties of undefined (reading 'send')"。
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    wc.send('pet-state', st);
+  } catch { /* 帧已销毁:忽略这次状态推送 */ }
 }
 
 function startPolling(): void {
@@ -193,7 +202,7 @@ function stopPolling(): void {
 /** 一帧轮询:读光标 → 推送 eyes 坐标(相对宠物头中心的 DIP 偏移)→ 处理拖动/穿透。 */
 function tick(): void {
   const win = petWin;
-  if (!win || !win.isDestroyed() || !win.isVisible()) return;
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
   const cursor = screen.getCursorScreenPoint();
   const pt = computeTick(win.getBounds(), cursor);
   // 拖动中:按光标位移移动窗口;穿透由 dragStart 锁定为「不穿透」,这里不碰。
@@ -209,7 +218,10 @@ function tick(): void {
   if (pt.inside) {
     // 相对宠物头中心的偏移(归一化到 -1..1,按窗口半宽/半高)。
     // Offset from head center, normalized to -1..1 by half window size.
-    win.webContents.send('pet-eyes', { x: pt.hx, y: pt.hy });
+    const wc = win.webContents;
+    if (wc && !wc.isDestroyed()) {
+      try { wc.send('pet-eyes', { x: pt.hx, y: pt.hy }); } catch { /* 帧已销毁 */ }
+    }
   }
 }
 
