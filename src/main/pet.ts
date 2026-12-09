@@ -115,13 +115,7 @@ function registerPetIpc(): void {
     dragStartWin = petWin.getBounds();
     petWin.setIgnoreMouseEvents(false); // 拖动全程锁定不穿透
   });
-  ipcMain.on('pet-drag-end', () => {
-    dragStartScreen = null;
-    // 松开后按光标实际位置恢复:仍在身形上保持可点,否则开穿透。
-    if (!petWin || petWin.isDestroyed()) return;
-    const pt = computeTick(petWin.getBounds(), screen.getCursorScreenPoint());
-    petWin.setIgnoreMouseEvents(!pt.inside, { forward: true });
-  });
+  ipcMain.on('pet-drag-end', () => endDrag());
   ipcMain.on('pet-open', () => {
     // 宠物窗是 alwaysOnTop 的 key 窗口;从它直接 focus 主窗,macOS 会在焦点过渡时
     // 对主窗触发一次 zoom(缩成最小尺寸,看起来像"点了只会缩小")。
@@ -483,7 +477,25 @@ function popupContextMenu(): void {
     ...recent,
   ];
   const menu = Menu.buildFromTemplate(tmpl);
-  menu.popup({ window: petWin ?? undefined });
+  menu.popup({
+    window: petWin ?? undefined,
+    // 菜单关闭时强制结束拖动状态:原生菜单是模态的,在菜单外点一下收起它会吞掉
+    // pointerup —— 渲染层 dragEnd 不触发,主进程 dragStartScreen 一直非空,宠物就
+    // 随光标漂移直到下一次完整的按下/松开(「右键后宠物跟着动」)。
+    // Force-end any drag when the menu closes: a native menu is modal and swallows the
+    // pointerup of the click that dismisses it, so the renderer's dragEnd never fires.
+    callback: () => endDrag(),
+  });
+}
+
+/** 结束拖动并按光标位置恢复穿透(不依赖渲染层的 pointerup)。
+ *  End a drag and restore click-through by cursor position (no renderer pointerup needed). */
+function endDrag(): void {
+  const wasDragging = dragStartScreen !== null;
+  dragStartScreen = null;
+  if (!wasDragging || !petWin || petWin.isDestroyed()) return;
+  const pt = computeTick(petWin.getBounds(), screen.getCursorScreenPoint());
+  petWin.setIgnoreMouseEvents(!pt.inside, { forward: true });
 }
 
 /** 宠物窗单击(非拖动/非双击):有确认挂起 → 跳主窗;否则弹迷你状态条(渲染层画)。 */
