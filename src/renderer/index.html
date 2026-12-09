@@ -37,7 +37,7 @@
         <span class="sb-foot-info" id="sb-foot-info" role="button" tabindex="0">0 会话</span>
         <div id="running-pop" hidden></div>
         <span class="sb-foot-spacer"></span>
-        <button class="sb-mode ghost" id="sb-running-filter" data-i18n-title="sidebar.runningFilter" title="只看运行中" class="sb-mode ghost js-hidden"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9z"/></svg><span class="sb-run-badge"></span></button>
+        <button class="sb-mode ghost js-hidden" id="sb-running-filter" data-i18n-title="sidebar.runningFilter" title="只看运行中"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9z"/></svg><span class="sb-run-badge"></span></button>
         <button class="sb-mode ghost" id="sb-sort-toggle" data-i18n-title="sidebar.sortRecent" title="按最近活动排序"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12M3 12h9M3 18h6"/><path d="M17 16l3 3 3-3"/><path d="M20 8V3"/></svg></button>
         <button class="sb-mode ghost" id="sb-mode-toggle" data-i18n-title="sidebar.modeFlat" title="平铺列表"><svg class="sb-mode-icon sb-mode-grouped" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg><svg class="sb-mode-icon sb-mode-flat" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h12M3 12h9M3 18h6"/></svg></button>
         <span class="sb-foot-sep"></span>
@@ -135,7 +135,7 @@
             <span class="status" id="head-status"></span>
             <div class="ctx-banner" id="ctx-banner" hidden>
               <span id="ctx-banner-text"></span>
-              <button class="ghost" id="ctx-banner-new" data-i18n-title="head.newConv" title="新建会话">+ 新对话</button>
+              <button class="ghost" id="ctx-banner-new" data-i18n-title="head.newConv" data-i18n="ctxBanner.new" title="新建会话">+ 新对话</button>
               <button class="ghost" id="ctx-banner-close" aria-label="关闭">×</button>
             </div>
             <span class="ch-actions">
@@ -203,10 +203,10 @@
             <div id="attach-row" class="attach-row"></div>
             <textarea id="composer" rows="1" data-i18n-placeholder="composer.placeholder" data-i18n-aria="a11y.chatInput" aria-label="输入消息… (Enter 发送, Shift+Enter 换行)" placeholder="给 KinetAios 下达任务…"></textarea>
             <div class="composer-bar">
-              <button id="approval-pill" class="approval-pill" data-i18n-title="approval.pill.title" title="shell 执行确认档位(点击切换)"><span class="ap-dot"></span><span class="ap-label">确认</span></button>
+              <button id="approval-pill" class="approval-pill" data-i18n-title="approval.pill.title" title="shell 执行确认档位(点击切换)"><span class="ap-dot"></span><span class="ap-label" data-i18n="approval.pill.always">确认</span></button>
               <button class="tool btn-more-tools" id="btn-composer-more" data-i18n-title="composer.moreTools" title="更多工具"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg></button>
               <button class="tool" id="btn-attach" data-i18n-title="attach.title" title="添加文件(可多选 / 可拖入)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11l-9.2 9.2a5 5 0 01-7-7l9.2-9.2a3.5 3.5 0 014.9 4.9l-9.2 9.2a2 2 0 01-2.8-2.8l8.5-8.5"/></svg></button>
-              <button class="tool" id="btn-voice" data-i18n-title="voice.mic" title="语音输入(说,自动转文字)" class="tool js-hidden"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0014 0"/><path d="M12 19v3"/></svg></button>
+              <button class="tool" id="btn-voice" data-i18n-title="voice.mic" title="语音输入(说,自动转文字)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0014 0"/><path d="M12 19v3"/></svg></button>
               <span class="bar-divider"></span>
               <span class="bar-spacer"></span>
               <input class="model-pill" id="model-input" list="model-list" data-i18n-title="model.title" title="模型(Direct 引擎,每会话独立;回车应用)" data-i18n-placeholder="model.ph" placeholder="模型" />
@@ -216,7 +216,7 @@
               <button id="btn-balance" class="tool btn-balance" data-i18n-title="balance.title" title="查询当前配置的余额/用量" hidden><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg></button>
               <div id="balance-pop" class="balance-pop" hidden></div>
               <select id="ctx-mode-select" class="model-pill" data-i18n-title="ctxMode.title" title="上下文模式"></select>
-              <button class="tool" id="btn-persona" data-i18n-title="persona.toggle" title="替身画像(开/关)" class="tool js-hidden"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></button>
+              <button class="tool" id="btn-persona" data-i18n-title="persona.toggle" title="替身画像(开/关)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></button>
               <button class="primary send" id="btn-send" data-i18n-title="composer.send" data-i18n-aria="a11y.sendMessage" aria-label="发送" title="发送"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>
               <div id="composer-more-menu" class="composer-more-menu" hidden>
                 <div class="cm-sep-label" data-i18n="composer.menuCapture">截图</div>
@@ -304,7 +304,7 @@
              – 流式更新:每次 token 事件触发重新检测 + 更新 -->
         <div id="chat-preview-pane" class="chat-preview-pane" hidden>
           <div class="preview-head">
-            <span class="preview-title">Artifact 预览</span>
+            <span class="preview-title" data-i18n="preview.artifactTitle">Artifact 预览</span>
             <span class="preview-spacer"></span>
             <button class="ghost" id="btn-preview-refresh" title="刷新预览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
             <button class="ghost" id="btn-preview-open" title="在浏览器中打开"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg></button>
@@ -398,7 +398,7 @@
     <div class="palette-box">
       <input id="palette-input" data-i18n-placeholder="palette.placeholder" placeholder="搜索命令、视图、技能…" spellcheck="false" autocomplete="off" />
       <div id="palette-list"></div>
-      <div class="palette-foot"><span>↑↓ 选择</span><span>↵ 执行</span><span>Esc 关闭</span></div>
+      <div class="palette-foot"><span data-i18n="palette.keys.select">↑↓ 选择</span><span data-i18n="palette.keys.run">↵ 执行</span><span data-i18n="palette.keys.esc">Esc 关闭</span></div>
     </div>
   </div>
 
@@ -407,7 +407,7 @@
     <div class="palette-box">
       <input id="jump-input" data-i18n-placeholder="jump.placeholder" placeholder="跳到频道:标题 / 项目 / 正文…" spellcheck="false" autocomplete="off" />
       <div id="jump-list"></div>
-      <div class="palette-foot"><span>↑↓ 选择</span><span>↵ 跳转</span><span>Esc 关闭</span></div>
+      <div class="palette-foot"><span data-i18n="palette.keys.select">↑↓ 选择</span><span data-i18n="jump.keys.go">↵ 跳转</span><span data-i18n="palette.keys.esc">Esc 关闭</span></div>
     </div>
   </div>
 
@@ -427,7 +427,7 @@
   <!-- 输入对话框(Electron 不支持 window.prompt(),用自定义 modal)-->
   <div id="prompt-modal" role="dialog" aria-modal="true">
     <div class="modal-card">
-      <h3 id="prompt-title">改名</h3>
+      <h3 id="prompt-title" data-i18n="prompt.rename">改名</h3>
       <input id="prompt-input" />
       <div class="actions">
         <button id="prompt-cancel" data-i18n="common.cancel">取消</button>
@@ -494,7 +494,7 @@
         <div class="field"><label>Base URL</label><input id="pe-base" /></div>
         <div class="field"><label data-i18n="settings.modelId">模型 ID</label><input id="pe-model" /></div>
         <div class="field"><label data-i18n="settings.protocol">协议</label><select id="pe-proto">
-          <option value="openai">OpenAI 兼容</option>
+          <option value="openai" data-i18n="settings.protocolOpenai">OpenAI 兼容</option>
           <option value="anthropic">Anthropic</option>
         </select></div>
         <div class="field"><label>Reasoning effort</label><select id="pe-reason"></select></div>
@@ -556,7 +556,7 @@
           <button class="ghost" id="mm-view-blocks" data-i18n="mem.view.blocks">核心记忆</button>
         </div>
         <input type="text" id="mm-filter" class="mm-filter" data-i18n-placeholder="mem.filter" placeholder="过滤记忆…" spellcheck="false" />
-        <button class="ghost" id="mm-graph-viz" title="切换图谱/列表" class="ghost js-hidden"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11L6.5 17M12 11l5.5 6"/></svg></button>
+        <button class="ghost js-hidden" id="mm-graph-viz" title="切换图谱/列表"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v4M12 11L6.5 17M12 11l5.5 6"/></svg></button>
         <button class="ghost" id="mm-close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="mm-list" id="mm-list"></div>
@@ -595,7 +595,7 @@
     <div class="modal-card mm-card cron-card">
       <div class="mm-head">
         <h3 data-i18n="cron.title">定时任务</h3>
-        <button class="ghost" id="cron-new" data-i18n="cron.new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> 新任务</button>
+        <button class="ghost" id="cron-new" data-i18n="cron.new"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg> <span data-i18n="cron.new">新任务</span></button>
         <button class="ghost" id="cron-close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
       </div>
       <div class="mm-list" id="cron-list"></div>
