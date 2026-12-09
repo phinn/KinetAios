@@ -356,7 +356,11 @@ function sendConversationNow(conv: Conversation): void {
 const emitter: TaskManagerEmitter = {
   emitEvent(convId, ev: AgentEvent) {
     safeSend(dashboardWin, 'agent-event', { convId, ev });
-    petOnAgentEvent(ev); // 桌面宠物表情跟随 Agent 状态 / pet expression follows agent state
+    // 终态残响闸:cancel 是协作式 abort,状态翻 ready 后引擎残余 token/tool 还会推来,
+    // 无条件喂宠物会把刚拉回的 idle 又翻回 thinking/working(2026-12-09 停止后宠物仍在转)。
+    // done/error 到达时状态仍是 running(终态由 TaskManager 在 run() 返回后才翻),不受影响。
+    // Terminal echo gate: only feed the pet while the conversation is actually running.
+    if (taskManager.get(convId)?.status === 'running') petOnAgentEvent(ev); // 桌面宠物表情跟随 Agent 状态 / pet expression follows agent state
     // P1: arena 渲染层从不监听 agent-event(arena.ts 零消费点),不發。
     // quick 开→show/关→destroy,无隐藏存活态:不可见即无人在看,跳过。
     if (quickWin && !quickWin.isDestroyed() && quickWin.isVisible() && !quickWin.isMinimized()) {

@@ -575,6 +575,11 @@ function applyI18nDOM(): void {
   api.onAgentEvent((convId, ev) => {
     const conv = convs.get(convId);
     if (!conv) return;
+    // 终态残响闸:cancel 是协作式 abort,状态翻 ready 后残余 token/tool 还会推来。
+    // 不挡的话取消后文本继续上屏滚动(2026-12-09「点停止界面还在动」)。
+    // 主进程以 emitConversation 快照为准已终态收敛,这里丢弃一切非 running 事件。
+    // Terminal echo gate: drop stray events after the conversation left 'running'.
+    if (conv.status !== 'running') return;
     applyEvent(conv, ev);
     if (convId === selectedId) {
       if (ev.type === 'token') {
