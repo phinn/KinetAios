@@ -17,7 +17,8 @@
 //   光标在宠物窗外时渲染层收不到事件,但转头必须仍然工作。
 // - 拖动:渲染层 pointerdown → ipc 'pet-drag-start' 记下光标/窗口原位,pointerup → 'pet-drag-end'。
 //   拖动期间每帧 setPosition(原位 + 光标位移),与渲染层像素无关,缩放安全。
-import { app, BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, Menu, clipboard, desktopCapturer, ipcMain, screen } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import { getSettings, saveSettings } from './settings';
 import { t } from '../shared/i18n';
@@ -102,6 +103,9 @@ function registerPetIpc(): void {
   ipcMain.on('pet-hover', (_e, inside: boolean) => {
     if (!petWin || petWin.isDestroyed() || dragStartScreen) return;
     petWin.setIgnoreMouseEvents(!inside, { forward: true });
+    // 光标进入身形时顺带看一眼剪贴板:有新内容就冒「发给 Agent」气泡(不轮询,内容不出主进程)。
+    // On enter, peek at the clipboard: new content → "send to agent" bubble (no polling; content stays in main).
+    if (inside) peekClipboard();
   });
   ipcMain.on('pet-drag-start', () => {
     if (!petWin || petWin.isDestroyed()) return;
@@ -127,6 +131,61 @@ function registerPetIpc(): void {
     if (process.platform === 'darwin') app.focus({ steal: true });
     petOpenCallback?.();
   });
+  // 单击:有确认挂起 → 跳主窗;否则让渲染层切迷你状态条。Click: jump on confirm, else mini list.
+  ipcMain.on('pet-click', () => onPetClick());
+  // 右键:原生菜单弹在光标处。Right-click: native menu at cursor.
+  ipcMain.on('pet-menu', () => popupContextMenu());
+  // 迷你列表里选会话 / 新会话 / 停止。Pick a conversation / new / stop from the mini list.
+  ipcMain.on('pet-focus-conv', (_e, id: string) => {
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    deps?.focusConversation(id);
+  });
+  ipcMain.on('pet-new-conv', () => { void deps?.newConversation(); });
+  ipcMain.on('pet-cancel-conv', (_e, id: string) => deps?.cancel(id));
+  // 投喂:渲染层 drop 事件给的路径列表。Feed: file paths from the renderer's drop event.
+  ipcMain.handle('pet-feed', async (_e, files: string[]) => {
+    if (!files?.length) return { ok: false, error: 'no files' };
+    if (!activeConvId()) return { ok: false, error: 'no active conversation' };
+    await feedFiles(t(getSettings().lang, 'pet.feedFiles'), files);
+    return { ok: true };
+  });
+  // 截图 → 文件 → 投喂。Screenshot → file → feed.
+  ipcMain.handle('pet-screenshot', () => petScreenshotAndFeed());
+  // 剪贴板感知:光标进入时主进程自己读(见 pet-hover),渲染层只收「有新内容」+ 预览首行。
+  // 点气泡 → 把剪贴板全文作为消息发送。Clipboard: main reads on hover; renderer gets a hint.
+  ipcMain.on('pet-clipboard', (_e, has: boolean) => sendPet('pet-clipboard', { has }));
+  ipcMain.handle('pet-feed-clipboard', async () => {
+    const text = lastClipboardText;
+    lastClipboardText = '';
+    if (!text) return { ok: false, error: 'empty' };
+    if (!activeConvId()) return { ok: false, error: 'no active conversation' };
+    await feedText(t(getSettings().lang, 'pet.feedClipboard'), text);
+    sendPet('pet-clipboard', { has: false });
+    return { ok: true };
+  });
+}
+
+/** 上次看到的剪贴板文本(只用于判「是否有新内容」+ 投喂)。Last seen clipboard text. */
+let lastClipboardText = '';
+function peekClipboard(): void {
+  try {
+    const text = (clipboard.readText() || '').trim();
+    if (!text || text === lastClipboardText) return;
+    lastClipboardText = text;
+    sendPet('pet-clipboard', { has: true, preview: text.split('\n')[0].slice(0, 60) });
+  } catch { /* 剪贴板不可读 → 忽略 */ }
+}
+
+/** 推送任意消息到宠物窗(与 sendState 同样的帧销毁防御)。
+ *  Push an arbitrary message to the pet window (same destroyed-frame guard). */
+function sendPet(channel: string, payload: unknown): void {
+  const win = petWin;
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    wc.send(channel, payload);
+  } catch { /* 帧已销毁 */ }
 }
 
 // 双击宠物 → 打开主窗:由 main.ts 注入(避免 pet.ts 反向依赖 main.ts)。
@@ -266,7 +325,167 @@ export function petOnAgentEvent(ev: { type: string }): void {
   sendState(st);
 }
 
-/** 语言:渲染层用 <html lang> 自带文案,这里只给窗口标题(屏幕阅读器/调试用)。 */
+// ── 会话感知 / Conversation awareness ─────────────────────────────
+// 宠物是「常驻可视的 Agent 状态面板」:多会话并行时头顶显示运行中数量,有确认挂起时
+// 变 confirm 态 + 冒「待确认」气泡 —— 主窗收起后 confirm-request 弹在看不见的地方,
+// agent 会一直等(5 分钟后自动 deny),这是最贵的盲等。
+// 系统通知不在这里做:main.ts 的 notifyOnDone 链路已覆盖 done/error 且尊重设置。
+// The pet is the always-visible status panel: a running-count badge for parallel
+// sessions, and a confirm state + bubble when a confirmation is pending — with the
+// dashboard hidden, the modal is invisible and the agent waits until auto-deny.
+// System notifications stay in main.ts's notifyOnDone path (respects the setting).
+
+/** 主进程注入的能力(避免 pet.ts 反向依赖 main.ts / TaskManager)。
+ *  Capabilities injected by main (keeps pet.ts free of main.ts / TaskManager imports). */
+export interface PetDeps {
+  /** 当前会话快照。Current conversation snapshots. */
+  conversations(): { id: string; title: string; status: string; running: boolean; updatedAt?: number }[];
+  /** 挂起的确认数。Number of pending confirmations. */
+  pendingConfirms(): number;
+  /** 发消息到会话(投喂)。Send a message to a conversation (drop-to-feed). */
+  send(convId: string, text: string): Promise<{ ok: boolean; error?: string }>;
+  /** 停止会话。Cancel a conversation. */
+  cancel(convId: string): void;
+  /** 打开主窗并切到会话。Open the dashboard on a conversation. */
+  focusConversation(convId: string): void;
+  /** 新建会话并切过去,返回 id。Create a conversation, switch to it, return its id. */
+  newConversation(): Promise<string | null>;
+}
+let deps: PetDeps | null = null;
+export function setPetDeps(d: PetDeps): void {
+  deps = d;
+}
+
+/** 会话快照 → 宠物元信息(纯函数,导出供测试):运行中数量 + 是否有确认挂起。 */
+export function petMetaFromConversations(
+  convs: { id: string; status: string; running: boolean }[],
+  pendingConfirms: number,
+): { running: number; confirm: boolean } {
+  const running = convs.filter((c) => c.running || c.status === 'running').length;
+  return { running, confirm: pendingConfirms > 0 };
+}
+
+/** 最近活跃会话 id(按 updatedAt;与渲染层 getActiveConvId 的回退语义一致)。
+ *  Most recently active conversation (by updatedAt; matches the renderer's fallback). */
+export function pickActiveConv(convs: { id: string; updatedAt?: number }[]): string | null {
+  if (!convs.length) return null;
+  return convs.reduce((a, b) => ((b as { updatedAt?: number }).updatedAt ?? 0) > ((a as { updatedAt?: number }).updatedAt ?? 0) ? b : a).id;
+}
+function activeConvId(): string | null {
+  return pickActiveConv(deps?.conversations() ?? []);
+}
+
+let lastBadge = -1;
+let lastConfirm: boolean | null = null;
+/** 会话表或确认队列变化时调:推运行中数量角标 + 确认态。Call on conversation/confirm changes. */
+export function petOnConversations(
+  convs: { id: string; title: string; status: string; running: boolean }[],
+): void {
+  if (!deps) return;
+  const meta = petMetaFromConversations(convs, deps.pendingConfirms());
+  sendPet('pet-badge', { running: meta.running });
+  lastBadge = meta.running;
+  setConfirm(meta.confirm);
+}
+
+/** 推/清「待确认」态。Push or clear the pending-confirm state. */
+function setConfirm(on: boolean): void {
+  if (lastConfirm === on) return;
+  lastConfirm = on;
+  sendPet('pet-confirm', { on });
+}
+
+/** 确认队列变化(弹出新确认 / 用户回应)时调。Call when the confirm queue changes. */
+export function petOnConfirmsChanged(): void {
+  if (!deps) return;
+  setConfirm(deps.pendingConfirms() > 0);
+}
+
+// ── 宠物动作 / Pet actions (context menu, feed, screenshot, clipboard) ─────
+/** 把一段正文作为消息发给最近活跃会话(复用 send 链路;Agent 用 read_file 自己读文件)。
+ *  Send a message body to the most recent conversation (reuses send; the agent reads files itself). */
+async function feedText(label: string, body: string): Promise<void> {
+  if (!deps) return;
+  const id = activeConvId();
+  if (!id) return;
+  await deps.send(id, `${label}\n\n${body}`);
+}
+
+/** 文件路径列表 → 列表正文。File paths → list body. */
+function feedFiles(label: string, files: string[]): Promise<void> {
+  return feedText(label, files.map((f) => `- ${f}`).join('\n'));
+}
+
+/** 截全屏(隐藏宠物自身)→ 落到项目 .kinet/screenshots/ → 投喂给当前会话。
+ *  复用 tools.ts capture-screen 的取源与空图判定逻辑(macOS 无权限时 thumbnail 为空)。
+ *  Full-screen capture (pet hidden) → saved under .kinet/screenshots/ → fed to the active
+ *  conversation. Mirrors capture-screen in tools.ts (empty thumbnail = no permission). */
+export async function petScreenshotAndFeed(): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (!deps) return { ok: false, error: 'deps missing' };
+  const win = petWin;
+  if (!win || win.isDestroyed()) return { ok: false, error: 'no pet window' };
+  const id = activeConvId();
+  if (!id) return { ok: false, error: 'no active conversation' };
+  const lang = getSettings().lang;
+  // 宠物自己 alwaysOnTop 会出现在截图里:先隐藏再截。The always-on-top pet would be in the shot.
+  win.hide();
+  try {
+    await new Promise((r) => setTimeout(r, 120));
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1920, height: 1080 } });
+    const source = sources.find((s) => s.display_id === '') || sources[0];
+    const thumb = source?.thumbnail;
+    if (!thumb || thumb.isEmpty()) return { ok: false, error: t(lang, 'common.emptyCapture') };
+    const dataUrl = thumb.toDataURL();
+    if (!dataUrl || dataUrl.length < 1000) return { ok: false, error: t(lang, 'common.emptyCapture') };
+    const dir = path.join(process.cwd(), '.kinet', 'screenshots');
+    const file = path.join(dir, `pet-${Date.now()}.png`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file, Buffer.from(dataUrl.split(',')[1], 'base64'));
+    await feedFiles(t(lang, 'pet.feedScreenshot'), [file]);
+    deps.focusConversation(id);
+    return { ok: true, path: file };
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? String(e) };
+  } finally {
+    win.show(); // 无论成败都还原宠物 / always bring the pet back
+  }
+}
+
+/** 右键菜单(原生 Menu 弹在光标处,不占 180px 窄窗;四语)。Native context menu at cursor. */
+function popupContextMenu(): void {
+  const lang = getSettings().lang;
+  const convs = deps?.conversations() ?? [];
+  const active = activeConvId() ?? null;
+  const recent = convs
+    .filter((c) => !c.running)
+    .slice(0, 3)
+    .map((c) => ({
+      label: c.title || t(lang, 'pet.noTitle'),
+      type: 'checkbox' as const,
+      checked: c.id === active,
+      click: () => deps?.focusConversation(c.id),
+    }));
+  const tmpl: Electron.MenuItemConstructorOptions[] = [
+    { label: t(lang, 'pet.menu.new'), click: () => { void deps?.newConversation(); } },
+    { label: t(lang, 'pet.menu.stop'), enabled: active !== null, click: () => { if (active) deps?.cancel(active); } },
+    { type: 'separator' },
+    { label: t(lang, 'pet.menu.screenshot'), click: () => { void petScreenshotAndFeed(); } },
+    { label: t(lang, 'pet.menu.hide'), click: () => setPetEnabled(false) },
+    { type: 'separator' },
+    ...recent,
+  ];
+  const menu = Menu.buildFromTemplate(tmpl);
+  menu.popup({ window: petWin ?? undefined });
+}
+
+/** 宠物窗单击(非拖动/非双击):有确认挂起 → 跳主窗;否则弹迷你状态条(渲染层画)。 */
+function onPetClick(): void {
+  if (lastConfirm) {
+    if (process.platform === 'darwin') app.focus({ steal: true });
+    petOpenCallback?.();
+  }
+}
+
 export function petWindowTitle(lang: string): string {
   return t(lang as Parameters<typeof t>[0], 'pet.title');
 }

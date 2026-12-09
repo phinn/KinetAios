@@ -382,4 +382,35 @@ contextBridge.exposeInMainWorld('kinetPet', {
   dragStart: () => ipcRenderer.send('pet-drag-start'),
   dragEnd: () => ipcRenderer.send('pet-drag-end'),
   open: () => ipcRenderer.send('pet-open'),
+  // ── 实用功能:会话感知 / 投喂 / 菜单 / 截图 / 剪贴板 ──
+  // ← pet-badge { running } 运行中会话数;← pet-confirm { on } 有确认挂起(单击跳主窗)
+  onBadge: (cb: (p: { running: number }) => void) => {
+    ipcRenderer.removeAllListeners('pet-badge');
+    ipcRenderer.on('pet-badge', (_e: IpcRendererEvent, p) => cb(p));
+  },
+  onConfirm: (cb: (p: { on: boolean }) => void) => {
+    ipcRenderer.removeAllListeners('pet-confirm');
+    ipcRenderer.on('pet-confirm', (_e: IpcRendererEvent, p) => cb(p));
+  },
+  click: () => ipcRenderer.send('pet-click'),
+  menu: () => ipcRenderer.send('pet-menu'),
+  // 迷你列表:渲染层画;选中会话/新会话/停止走这三个。Mini list actions.
+  focusConv: (id: string) => ipcRenderer.send('pet-focus-conv', id),
+  newConv: () => ipcRenderer.send('pet-new-conv'),
+  cancelConv: (id: string) => ipcRenderer.send('pet-cancel-conv', id),
+  // 投喂:drop 的文件路径列表 → 作为一条消息发给最近活跃会话。
+  // Feed: dropped file paths → one message to the most recent conversation.
+  feed: (files: string[]) => ipcRenderer.invoke('pet-feed', files),
+  // 截图(隐藏宠物)→ 落盘 → 投喂。Screenshot (pet hidden) → file → feed.
+  screenshot: () => ipcRenderer.invoke('pet-screenshot'),
+  // 会话快照(迷你列表用)。Conversation snapshots for the mini list.
+  conversations: () => ipcRenderer.invoke('get-conversations'),
+  // 剪贴板感知:主进程在光标进入时读剪贴板,推 ← pet-clipboard { has, preview };
+  // 点气泡 → feedClipboard 把全文发给最近会话(内容不经过渲染层)。
+  // Clipboard: main peeks on hover and pushes a hint; feedClipboard sends the full text.
+  feedClipboard: () => ipcRenderer.invoke('pet-feed-clipboard'),
+  onClipboard: (cb: (p: { has: boolean; preview?: string }) => void) => {
+    ipcRenderer.removeAllListeners('pet-clipboard');
+    ipcRenderer.on('pet-clipboard', (_e: IpcRendererEvent, p) => cb(p));
+  },
 });

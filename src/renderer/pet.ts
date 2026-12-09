@@ -99,6 +99,71 @@ function setEyes(x: number, y: number): void {
   pupils.forEach((p) => { p.style.transform = `translate(${px}px, ${py}px)`; });
 }
 
+// ── 覆盖层:气泡 / 运行角标 / 迷你列表 / 投喂高亮 ──────────────────────
+// 宠物窗只有 180×190,文字类 UI 用 DOM 覆盖在 SVG 上(不要塞进 SVG)。
+// Overlays (bubbles / badge / mini list / drop highlight) are DOM on top of the SVG.
+type ConvRow = { id: string; customTitle?: string; status: string; updatedAt?: number; turns?: { prompt: string }[] };
+
+// 渲染层独立 locale(与主窗 renderer 同策略):按 navigator.language 选四语之一,与 src/shared/i18n.ts 的 pet.* 键对齐。
+// Renderer-side locale (same policy as the dashboard renderer); mirrors the pet.* keys in i18n.ts.
+const LANG = (() => {
+  const l = (navigator.language || 'en').toLowerCase();
+  if (l.startsWith('zh')) return /tw|hk|mo|hant/.test(l) ? 'zh-TW' : 'zh-CN';
+  if (l.startsWith('ja')) return 'ja';
+  return 'en';
+})();
+type MsgKey = 'confirm' | 'clipboard' | 'drop';
+const MSG_TABLE: Record<string, Record<MsgKey, string>> = {
+  'zh-CN': { confirm: '待确认 · 点此处理', clipboard: '发给 Agent', drop: '松手发给 Agent' },
+  'zh-TW': { confirm: '待確認 · 點此處理', clipboard: '發給 Agent', drop: '放開發給 Agent' },
+  ja: { confirm: '確認待ち · クリックで対応', clipboard: 'Agent に送る', drop: 'ドロップで Agent に送る' },
+  en: { confirm: 'Awaiting approval · click', clipboard: 'Send to Agent', drop: 'Drop to send to Agent' },
+};
+const MSG_EN = MSG_TABLE.en;
+const MSG = MSG_TABLE[LANG] ?? MSG_EN;
+const ui = document.createElement('div');
+ui.id = 'pet-ui';
+ui.innerHTML = `
+  <div id="pet-badge" hidden></div>
+  <div id="pet-bubble" hidden><span id="pet-bubble-text"></span></div>
+  <div id="pet-drop" hidden></div>`;
+document.body.appendChild(ui);
+const badgeEl = ui.querySelector<HTMLElement>('#pet-badge')!;
+const bubbleEl = ui.querySelector<HTMLElement>('#pet-bubble')!;
+const bubbleText = ui.querySelector<HTMLElement>('#pet-bubble-text')!;
+const dropEl = ui.querySelector<HTMLElement>('#pet-drop')!;
+
+// 气泡:confirm(待确认,黄)/ clipboard(有新内容,蓝)。同一时间只显示优先级高的。
+// Bubble: confirm (amber) / clipboard (blue); the higher-priority one wins.
+let confirmPending = false;
+let clipboardPending: { preview: string } | null = null;
+function renderBubble(): void {
+  if (confirmPending) {
+    bubbleEl.className = 'is-confirm';
+    bubbleText.textContent = MSG.confirm;
+    bubbleEl.hidden = false;
+  } else if (clipboardPending) {
+    bubbleEl.className = 'is-clipboard';
+    bubbleText.textContent = `${MSG.clipboard}: ${clipboardPending.preview}`;
+    bubbleEl.hidden = false;
+  } else {
+    bubbleEl.hidden = true;
+  }
+  svg.classList.toggle('pet-confirm', confirmPending);
+}
+// 气泡点击:待确认 → 跳主窗;剪贴板 → 发给 Agent。
+bubbleEl.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (confirmPending) { window.kinetPet?.open(); return; }
+  if (clipboardPending) void window.kinetPet?.feedClipboard();
+});
+
+// 运行中角标:≥1 显示数字,0 隐藏。Running badge: count or hidden.
+function setBadge(running: number): void {
+  badgeEl.textContent = running > 9 ? '9+' : String(running);
+  badgeEl.hidden = running <= 0;
+}
+
 // ── 状态表情 / State expressions ───────────────────────────────────
 const STATE_ICON: Record<PetState, string> = { idle: '', thinking: '…', working: '⚙', done: '✓', error: '!' };
 function setState(st: PetState): void {
@@ -135,25 +200,65 @@ root.addEventListener('mouseleave', () => {
   if (!dragging) window.kinetPet?.hover(false);
 });
 
-// ── 拖动 / Drag ──
+// ── 拖动 / 单击 / 双击 / Drag · click · double-click ──
 // 按下 → 通知主进程开始拖(主进程按光标位移移动窗口);松开 → 结束。
-// Pointer down → tell main to start dragging (main moves the window by cursor delta); up → end.
+// 位移 < 4px 的松开算「单击」(弹原生菜单:最近会话/新会话/截图/隐藏);双击(切换主窗)
+// 优先,单击延迟 280ms 让位。菜单用原生 Menu 而不是 DOM:窗口只有 180px 宽,装不下列表。
+// Pointer down → tell main to start dragging; up → end. A release within 4px of the press is a
+// click (native menu: recent / new / screenshot / hide); double-click (toggle dashboard) wins —
+// the single click is delayed 280ms to yield to it. Native Menu instead of DOM: the window is
+// only 180px wide and cannot host a list.
 let dragging = false;
+let pressXY: { x: number; y: number } | null = null;
+let clickTimer: number | null = null;
+let ignoreClickUntil = 0;
 root.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
   dragging = true;
+  pressXY = { x: e.clientX, y: e.clientY };
   root.classList.add('dragging');
   window.kinetPet?.dragStart();
   root.setPointerCapture(e.pointerId);
 });
-const endDrag = (): void => {
+const endDrag = (e: PointerEvent): void => {
   if (!dragging) return;
   dragging = false;
   root.classList.remove('dragging');
   window.kinetPet?.dragEnd();
+  const moved = pressXY ? Math.hypot(e.clientX - pressXY.x, e.clientY - pressXY.y) : 99;
+  pressXY = null;
+  if (moved < 4 && Date.now() >= ignoreClickUntil) {
+    if (clickTimer) clearTimeout(clickTimer);
+    clickTimer = window.setTimeout(() => { clickTimer = null; window.kinetPet?.menu(); }, 280);
+  }
 };
 window.addEventListener('pointerup', endDrag);
 window.addEventListener('pointercancel', endDrag);
+// 双击:取消挂起的单击,切主窗。Double-click: cancel the pending single click, toggle dashboard.
+root.addEventListener('dblclick', (e) => {
+  e.preventDefault();
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+  ignoreClickUntil = Date.now() + 350;
+  window.kinetPet?.open();
+});
+
+// ── 拖拽投喂 / Drop to feed ──
+// 拖文件到宠物身上 → 高亮 → 松手发路径给最近会话。Drag files over the pet → highlight → send paths.
+let dragDepth = 0;
+root.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; dropEl.hidden = false; });
+root.addEventListener('dragover', (e) => e.preventDefault());
+root.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; dropEl.hidden = true; } });
+root.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropEl.hidden = true;
+  // Electron 给 File 挂了非标准的 .path(sandbox 下可用)。Electron adds a non-standard .path on File.
+  const files = Array.from(e.dataTransfer?.files ?? []).map((f) => (f as File & { path?: string }).path).filter((p): p is string => !!p);
+  if (files.length) void window.kinetPet?.feed(files);
+});
+
+// 右键 → 与单击同一个原生菜单。Right-click → the same native menu.
+root.addEventListener('contextmenu', (e) => { e.preventDefault(); window.kinetPet?.menu(); });
 
 // ── 主进程消息 / Messages from main ───────────────────────────────
 // 宠物窗加载与主窗同一份 preload(sandbox + contextIsolation),只多暴露一个 kinetPet。
@@ -162,22 +267,32 @@ declare global {
     kinetPet?: {
       onEyes(cb: (p: { x: number; y: number }) => void): void;
       onState(cb: (s: PetState) => void): void;
+      onBadge(cb: (n: number) => void): void;
+      onConfirm(cb: (pending: boolean) => void): void;
+      onClipboard(cb: (p: { has: boolean; preview?: string }) => void): void;
       hover(inside: boolean): void;
       dragStart(): void;
       dragEnd(): void;
       open(): void;
+      menu(): void;
+      feed(files: string[]): Promise<void>;
+      feedClipboard(): Promise<void>;
     };
   }
 }
 if (window.kinetPet) {
   window.kinetPet.onEyes((p) => setEyes(p.x, p.y));
   window.kinetPet.onState((s) => setState(s));
+  window.kinetPet.onBadge((n) => setBadge(n));
+  window.kinetPet.onConfirm((pending) => { confirmPending = pending; renderBubble(); });
+  window.kinetPet.onClipboard((p) => {
+    clipboardPending = p.has && p.preview ? { preview: p.preview } : null;
+    renderBubble();
+  });
 } else {
   // 没有 preload(纯 file:// 场景):退化成只做呼吸/眨眼,不跟随鼠标。
   console.warn('[pet] preload missing: eye tracking disabled');
 }
 
-// 双击宠物 → 切换主窗(可见→收起,否则→还原)。Double-click toggles the dashboard.
-root.addEventListener('dblclick', () => {
-  window.kinetPet?.open();
-});
+// 投喂高亮文案。Drop-hint text.
+dropEl.textContent = MSG.drop;

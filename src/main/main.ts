@@ -206,7 +206,9 @@ function confirm(cmd: string): Promise<boolean> {
     pendingConfirms.set(id, (approved) => {
       clearTimeout(timer);
       resolve(approved);
+      petOnConfirmsChanged(); // 用户已回应 → 清「待确认」气泡 / answered → clear the bubble
     });
+    petOnConfirmsChanged(); // 新确认挂起 → 宠物变 confirm 态 / new pending → confirm state
   });
 }
 
@@ -215,6 +217,7 @@ function confirm(cmd: string): Promise<boolean> {
 function drainConfirms(): void {
   for (const resolve of pendingConfirms.values()) resolve(false);
   pendingConfirms.clear();
+  petOnConfirmsChanged();
   // 隐私闸 pending 表同池 drain:dashboard 刷新/导航后 privacy-confirm-response 永远不会回来,
   // 只 drain confirm 链会让等隐私闸的 agent 挂满 5 分钟 auto-deny 才解脱。
   for (const resolve of pendingPrivacyConfirms.values()) {
@@ -372,6 +375,9 @@ const emitter: TaskManagerEmitter = {
   // Terminal/idle (ready) states flush immediately. The 2026-10-21 wedge was
   // caused by render-side churn at event frequency, not round frequency.
   emitConversation(conv: Conversation) {
+    // 宠物角标/确认态随会话表变化刷新(运行中数量、是否有确认挂起)。
+    // Refresh the pet's running badge / confirm state on every conversation change.
+    petOnConversations(taskManager.list().map((c) => ({ id: c.id, title: c.customTitle || '', status: c.status, running: c.status === 'running', updatedAt: c.updatedAt })));
     if (conv.status !== 'running') {
       // 终态立即发,并撤销该 conv 的待发合并快照(本条已是最新)。
       convBroadcastPending.delete(conv.id);
@@ -457,7 +463,7 @@ import { emitTeamEvent } from './team-events';
 import { deps } from './ipc/ctx';
 import { register as registerIpcModules } from './ipc/register';
 import { createSplash, dismissSplash, pluginSplashSnap, builtinSplashHtml, DASHBOARD_W, DASHBOARD_H } from './splash';
-import { applyPetSetting, petOnAgentEvent, setPetOpenCallback, togglePet } from './pet';
+import { applyPetSetting, petOnAgentEvent, petOnConfirmsChanged, petOnConversations, setPetDeps, setPetOpenCallback, togglePet } from './pet';
 export { emitTeamEvent };
 
 // ── P1 加固: 窗口导航防护(window-open / 跳转拦截面)──
@@ -1624,6 +1630,29 @@ if (!gotLock) {
     tray = createTray();
     // 桌面宠物:按设置启动;双击宠物 → 切换主窗(前台可见→收起,最小化/托盘/未建→还原置前)。
     setPetOpenCallback(() => toggleDashboardFromPet());
+    // 宠物能力注入:会话快照/确认队列/发消息/停止/聚焦/新会话(宠物是常驻状态面板+入口)。
+    // Pet capabilities: snapshots, confirm queue, send/cancel/focus/new (the pet is a status panel + launcher).
+    setPetDeps({
+      conversations: () => taskManager.list().map((c) => ({
+        id: c.id, title: c.customTitle || '', status: c.status, running: c.status === 'running', updatedAt: c.updatedAt,
+      })),
+      pendingConfirms: () => pendingConfirms.size,
+      send: async (id, text) => {
+        try { await taskManager.sendDetached(id, text); return { ok: true }; }
+        catch (e) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
+      },
+      cancel: (id) => taskManager.cancel(id),
+      focusConversation: (id) => {
+        showDashboard();
+        try { dashboardWin?.webContents.send('focus-conversation', id); } catch { /* 窗口已销毁 */ }
+      },
+      newConversation: async () => {
+        const c = taskManager.newConversation(os.homedir());
+        showDashboard();
+        try { dashboardWin?.webContents.send('focus-conversation', c.id); } catch { /* 窗口已销毁 */ }
+        return c.id;
+      },
+    });
     applyPetSetting();
     // KINET_METRICS=1 启动即开用量看板(e2e/截图验证用,平时无感)。
     if (process.env.KINET_METRICS === '1') toggleMetricsWindow();
