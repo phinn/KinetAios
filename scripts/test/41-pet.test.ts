@@ -4,6 +4,8 @@
 // pet-hover 关穿透,dragEnd 用 computeTick 的 inside 决定是否恢复穿透。这里锁住 inside 判定
 // 与状态映射,防止回退。
 // Desktop pet regression: pure contracts behind the click-through / drag path.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { assert, test, run } from './harness';
 import { computeTick, petStateFromEvent, pickActiveConv, PET_W, PET_H } from '../../src/main/pet';
 
@@ -61,6 +63,23 @@ test('petStateFromEvent: token/status→thinking, tool→working, done→done, e
 test('petStateFromEvent: 未知事件保持当前状态', () => {
   assert.equal(petStateFromEvent({ type: 'cost' }), 'idle');
   assert.equal(petStateFromEvent({ type: 'sessionStarted' }), 'idle');
+});
+
+// 桥的形状契约:主进程发对象 → 渲染层必须按对象读。
+// 2026-12-09 实测:主进程发 { on: false },渲染层当裸 boolean 用 → {} 恒 truthy →
+// 没有确认挂起也一直冒「待确认」,更早一版直接把对象塞进文案成了「[object Object]」。
+// 渲染层的 kinetPet 声明是手写的(不像 KinetAPI 有 shared/types 单一真源),tsc 对照不到
+// preload,只能在这里锁住两边源码。
+// Bridge shape contract: main sends objects, so the renderer must read them as objects.
+test('pet-confirm / pet-badge: 主进程发 { on } / { running },渲染层按 .on / .running 读', () => {
+  const main = readFileSync(join(process.cwd(), 'src/main/pet.ts'), 'utf8');
+  const renderer = readFileSync(join(process.cwd(), 'src/renderer/pet.ts'), 'utf8');
+  assert.ok(/sendPet\('pet-confirm', \{ on \}\)/.test(main), 'main 应发 { on }');
+  assert.ok(/sendPet\('pet-badge', \{ running: /.test(main), 'main 应发 { running }');
+  assert.ok(/onConfirm\(\(p\) => \{ confirmPending = p\.on === true/.test(renderer), '渲染层应读 p.on === true');
+  assert.ok(/onBadge\(\(p\) => setBadge\(p\.running\)\)/.test(renderer), '渲染层应读 p.running');
+  // 当裸值用 = 回归。Using the payload as a bare value is the regression.
+  assert.ok(!/onConfirm\(\((pending|on|p)\) => \{ confirmPending = \1;/.test(renderer), '不得把对象当 boolean');
 });
 
 run();

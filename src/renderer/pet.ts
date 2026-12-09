@@ -302,8 +302,10 @@ declare global {
       onEyes(cb: (p: { x: number; y: number }) => void): void;
       onLang(cb: (lang: string) => void): void;
       onState(cb: (s: PetState) => void): void;
-      onBadge(cb: (n: number) => void): void;
-      onConfirm(cb: (pending: boolean) => void): void;
+      // 形状必须与 preload.ts 的 kinetPet 一致:tsc 只能对照这里的声明,写错就抓不到。
+      // Must mirror preload.ts: tsc only sees this declaration, not the real bridge.
+      onBadge(cb: (p: { running: number }) => void): void;
+      onConfirm(cb: (p: { on: boolean }) => void): void;
       onClipboard(cb: (p: { has: boolean; preview?: string }) => void): void;
       hover(inside: boolean): void;
       dragStart(): void;
@@ -319,8 +321,11 @@ if (window.kinetPet) {
   window.kinetPet.onEyes((p) => setEyes(p.x, p.y));
   window.kinetPet.onLang((lang) => applyLang(lang));
   window.kinetPet.onState((s) => setState(s));
-  window.kinetPet.onBadge((n) => setBadge(n));
-  window.kinetPet.onConfirm((pending) => { confirmPending = pending; renderBubble(); });
+  window.kinetPet.onBadge((p) => setBadge(p.running));
+  // preload 透传的是 { on } 对象,不是裸 boolean:当 boolean 用时 {} 恒为 truthy,
+  // 没有确认挂起也会冒「待确认」(2026-12-09 实测)。
+  // The payload is { on }, not a bare boolean: an object is always truthy.
+  window.kinetPet.onConfirm((p) => { confirmPending = p.on === true; renderBubble(); });
   window.kinetPet.onClipboard((p) => {
     clipboardPending = p.has && p.preview ? { preview: p.preview } : null;
     renderBubble();
