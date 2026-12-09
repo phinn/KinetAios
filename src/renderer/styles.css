@@ -1384,7 +1384,7 @@ body.resizing #sidebar { transition: none; } /* 拖拽中禁宽度过渡,跟手 
   background: transparent;
   position: relative;
 }
-.sb-foot-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-sm); padding-left: 4px; }
+.sb-foot-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-sm); padding-left: 4px; min-width: 0; }
 .sb-foot-spacer { flex: 1; }
 .sb-foot-sep { width: 1px; height: 13px; background: var(--border-soft); margin: 0 4px; flex-shrink: 0; opacity: 0.7; }
 .sb-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 48px 20px; cursor: default; text-align: center; }
@@ -3389,7 +3389,7 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
 #running-pop .rp-row:hover { background: var(--bg-elev-2); }
 #running-pop .rp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); color: var(--text); }
 #running-pop .rp-meta { font-size: var(--fs-sm); color: var(--text-faint); white-space: nowrap; }
-.sb-foot-info.clickable { cursor: pointer; }
+.sb-foot-info.clickable { cursor: pointer; color: var(--run); }
 .sb-foot-info.clickable:hover { color: var(--text); }
 /* 通用确认弹窗(v3.6.3):危险操作主按钮红底,正文次级色 */
 #confirm-modal .btn-danger { background: var(--err); color: #fff; border: none; }

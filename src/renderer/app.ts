@@ -872,21 +872,27 @@ function refreshSidebarLi(convId: string): void {
     liveEl.textContent = liveText;
     liveEl.classList.toggle('hidden', !liveText);
   }
-  // 底部统计(总数·运行数)也是纯文本,就地刷新。
+  // 底部统计也是纯文本,就地刷新。
+  renderFootInfo();
+}
+
+// 底部统计:始终只显示「总数 会话」。运行数由 ⚡ 筛选按钮的角标承载,这里不再
+// 重复(默认 256px 侧栏下底栏按钮已占满,更长的文案会被截断成「401 会…」)。
+// 运行中任务中心入口(2026-09):有并发任务时计数可点,弹出 状态/耗时/成本 总览。
+// renderSidebar 与 refreshSidebarLi 共用,防两处逻辑漂移。
+function renderFootInfo(): void {
   const runningN = order.filter((id) => convs.get(id)?.status === 'running').length;
-  const footInfo = document.getElementById('sb-foot-info') as HTMLElement | null;
-  if (footInfo) {
-    footInfo.innerHTML = runningN > 0 ? `${order.length} · ${runningN} ${ICON.bolt}` : `${order.length} ${esc(tr('sidebar.sessions'))}`;
-    // 运行中任务中心入口(2026-09):有并发任务时计数可点,弹出 状态/耗时/成本 总览
-    footInfo.classList.toggle('clickable', runningN > 0);
-    footInfo.title = runningN > 0 ? tr('sb.runningPop') : '';
-    footInfo.onclick = () => {
-      if (runningN === 0) return;
-      const pop = document.getElementById('running-pop')!;
-      pop.hidden = !pop.hidden;
-      if (!pop.hidden) renderRunningPop();
-    };
-  }
+  const footInfo = document.getElementById('sb-foot-info');
+  if (!footInfo) return;
+  footInfo.textContent = `${order.length} ${tr('sidebar.sessions')}`;
+  footInfo.classList.toggle('clickable', runningN > 0);
+  footInfo.title = runningN > 0 ? tr('sb.runningPop') : '';
+  footInfo.onclick = () => {
+    if (runningN === 0) return;
+    const pop = document.getElementById('running-pop')!;
+    pop.hidden = !pop.hidden;
+    if (!pop.hidden) renderRunningPop();
+  };
 }
 
 // ── 运行中任务中心(v3.6.3):侧栏底栏计数点击弹出,列出并发任务的 状态/耗时/成本 ──
@@ -1019,10 +1025,8 @@ function syncProjRunningHint(cwd: string): void {
 function renderSidebar() {
   const ul = document.getElementById('conv-list')!;
 
-  // 更新 sb-foot-info:显示会话总数 / 运行中数量,替代静态文本。
-  const runningN = order.filter((id) => convs.get(id)?.status === 'running').length;
-  const footInfo = document.getElementById('sb-foot-info');
-  if (footInfo) footInfo.innerHTML = runningN > 0 ? `${order.length} · ${runningN} ${ICON.bolt}` : `${order.length} ${esc(tr('sidebar.sessions'))}`;
+  // 更新 sb-foot-info:显示会话总数,替代静态文本。
+  renderFootInfo();
 
   // 同步运行中筛选按钮:有 running 会话才显示按钮,且显示数量。
   // 如果筛选开着但已经没有 running 会话了,自动关闭筛选(避免空列表困惑)。
