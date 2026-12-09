@@ -372,6 +372,12 @@ contextBridge.exposeInMainWorld('kinetPet', {
     ipcRenderer.removeAllListeners('pet-eyes');
     ipcRenderer.on('pet-eyes', (_e: IpcRendererEvent, p) => cb(p));
   },
+  // 语言跟随主进程 settings.lang(不跟系统 locale:用户切语言宠物要跟着变)。
+  // Language follows settings.lang, not the OS locale.
+  onLang: (cb: (lang: string) => void) => {
+    ipcRenderer.removeAllListeners('pet-lang');
+    ipcRenderer.on('pet-lang', (_e: IpcRendererEvent, lang: string) => cb(lang));
+  },
   onState: (cb: (s: string) => void) => {
     ipcRenderer.removeAllListeners('pet-state');
     ipcRenderer.on('pet-state', (_e: IpcRendererEvent, s) => cb(s));

@@ -87,6 +87,7 @@ export function createPet(): void {
   win.on('closed', () => { petWin = null; stopPolling(); });
   win.webContents.on('did-finish-load', () => {
     sendState(curState);
+    sendPet('pet-lang', getSettings().lang); // 渲染层文案跟主进程 lang,不跟系统 locale
   });
   petWin = win;
   registerPetIpc();
@@ -172,7 +173,8 @@ function peekClipboard(): void {
     const text = (clipboard.readText() || '').trim();
     if (!text || text === lastClipboardText) return;
     lastClipboardText = text;
-    sendPet('pet-clipboard', { has: true, preview: text.split('\n')[0].slice(0, 60) });
+    // 预览切 24 字符:气泡最宽 168px,再长靠 CSS 省略号。24-char preview; CSS ellipsis beyond.
+    sendPet('pet-clipboard', { has: true, preview: text.split('\n')[0].slice(0, 24) });
   } catch { /* 剪贴板不可读 → 忽略 */ }
 }
 
@@ -224,6 +226,12 @@ export function isPetVisible(): boolean {
 export function applyPetSetting(): void {
   if (getSettings().petEnabled) showPet();
   else hidePet();
+}
+
+/** 语言切换 → 宠物窗重载(did-finish-load 会重推 lang)。Reload the pet on language change. */
+export function petLangChanged(): void {
+  const win = petWin;
+  if (win && !win.isDestroyed()) win.webContents.reload();
 }
 
 /** 开关并落盘(托盘/快捷入口用;与设置页改 petEnabled 等价)。

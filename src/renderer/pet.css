@@ -26,7 +26,7 @@ html, body {
 #pet-ui { position: fixed; inset: 0; pointer-events: none; }
 #pet-bubble {
   position: absolute; top: 2px; left: 50%; transform: translateX(-50%);
-  max-width: 176px; padding: 3px 9px; border-radius: 999px;
+  max-width: 168px; padding: 3px 9px; border-radius: 999px;
   font: 600 11px/15px -apple-system, "Segoe UI", "PingFang SC", sans-serif;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   color: #fff; cursor: pointer; pointer-events: auto;
@@ -38,9 +38,10 @@ html, body {
 #pet-bubble.is-clipboard { background: #0a84ff; }
 @keyframes pet-bubble-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
-/* 运行中数量角标:右上角,红底白字。Running-count badge at the top-right. */
+/* 运行中数量角标:头像右上、气泡行下方(避免与顶部气泡同一水平带重叠)。
+   Running-count badge: upper-right of the head, below the bubble row. */
 #pet-badge {
-  position: absolute; top: 6px; right: 6px; min-width: 18px; height: 18px; padding: 0 5px;
+  position: absolute; top: 26px; right: 8px; min-width: 18px; height: 18px; padding: 0 5px;
   border-radius: 9px; background: #ff3b30; color: #fff;
   font: 700 11px/18px -apple-system, "Segoe UI", sans-serif; text-align: center;
   box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
@@ -101,6 +102,9 @@ html, body {
 .pet-thinking .pet-pupil { transform: scaleY(0.55); }
 .pet-thinking .pet-gear { opacity: 1; animation: pet-spin 1.1s linear infinite; }
 @keyframes pet-spin { to { transform: rotate(360deg); } }
+/* SVG 元素默认 transform-origin 是坐标原点 (0,0),不设的话齿轮绕画布左上角转、瞬间飞出视野。
+   SVG transform-origin defaults to (0,0); without this the gear spins around the canvas corner. */
+.pet-gear { transform-origin: 140px 40px; transform-box: view-box; }
 
 /* working:眼睛看右下(盯工具输出)+ 身体轻微前倾 */
 .pet-working .pet-head { filter: brightness(1.06); }

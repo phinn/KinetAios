@@ -106,12 +106,15 @@ type ConvRow = { id: string; customTitle?: string; status: string; updatedAt?: n
 
 // 渲染层独立 locale(与主窗 renderer 同策略):按 navigator.language 选四语之一,与 src/shared/i18n.ts 的 pet.* 键对齐。
 // Renderer-side locale (same policy as the dashboard renderer); mirrors the pet.* keys in i18n.ts.
-const LANG = (() => {
-  const l = (navigator.language || 'en').toLowerCase();
+// 初始按系统 locale 猜,主进程推 pet-lang 后以设置为准(用户切语言宠物跟着变)。
+// Guess from the OS locale first; main's pet-lang push is authoritative.
+function langKey(lang: string): string {
+  const l = (lang || 'en').toLowerCase();
   if (l.startsWith('zh')) return /tw|hk|mo|hant/.test(l) ? 'zh-TW' : 'zh-CN';
   if (l.startsWith('ja')) return 'ja';
   return 'en';
-})();
+}
+let LANG = langKey(navigator.language);
 type MsgKey = 'confirm' | 'clipboard' | 'drop';
 const MSG_TABLE: Record<string, Record<MsgKey, string>> = {
   'zh-CN': { confirm: '待确认 · 点此处理', clipboard: '发给 Agent', drop: '松手发给 Agent' },
@@ -120,7 +123,13 @@ const MSG_TABLE: Record<string, Record<MsgKey, string>> = {
   en: { confirm: 'Awaiting approval · click', clipboard: 'Send to Agent', drop: 'Drop to send to Agent' },
 };
 const MSG_EN = MSG_TABLE.en;
-const MSG = MSG_TABLE[LANG] ?? MSG_EN;
+let MSG = MSG_TABLE[LANG] ?? MSG_EN;
+function applyLang(lang: string): void {
+  LANG = langKey(lang);
+  MSG = MSG_TABLE[LANG] ?? MSG_EN;
+  renderBubble();
+  dropEl.textContent = MSG.drop;
+}
 const ui = document.createElement('div');
 ui.id = 'pet-ui';
 ui.innerHTML = `
@@ -266,6 +275,7 @@ declare global {
   interface Window {
     kinetPet?: {
       onEyes(cb: (p: { x: number; y: number }) => void): void;
+      onLang(cb: (lang: string) => void): void;
       onState(cb: (s: PetState) => void): void;
       onBadge(cb: (n: number) => void): void;
       onConfirm(cb: (pending: boolean) => void): void;
@@ -282,6 +292,7 @@ declare global {
 }
 if (window.kinetPet) {
   window.kinetPet.onEyes((p) => setEyes(p.x, p.y));
+  window.kinetPet.onLang((lang) => applyLang(lang));
   window.kinetPet.onState((s) => setState(s));
   window.kinetPet.onBadge((n) => setBadge(n));
   window.kinetPet.onConfirm((pending) => { confirmPending = pending; renderBubble(); });
