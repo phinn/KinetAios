@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assert, test, run } from './harness';
-import { computeTick, petStateFromEvent, pickActiveConv, PET_W, PET_H } from '../../src/main/pet';
+import { computeTick, petStateFromEvent, petStateAfterConvs, pickActiveConv, PET_W, PET_H } from '../../src/main/pet';
 import { convTitle } from '../../src/shared/types';
 
 const bounds = { x: 1000, y: 600, width: PET_W, height: PET_H };
@@ -92,6 +92,17 @@ test('convTitle: head 模式 turns 为空时走 firstPrompt;customTitle 优先;�
   assert.equal(convTitle({ ...base, firstPrompt: undefined }), ''); // 三者皆空 → 空,不抛
   assert.equal(convTitle({ ...base, firstPrompt: undefined, turns: [{ prompt: '已加载的首轮' }] }), '已加载的首轮');
   assert.equal(convTitle({ ...base, firstPrompt: 'x'.repeat(60) }, 10).length, 10);
+});
+
+// 停止后宠物仍在转(2026-12-09 实测):cancel 不发 done 事件,宠物只吃事件流 → 永远忙。
+// 真源是会话表:running 归零 + 挂着忙态 → 拉回 idle。
+test('petStateAfterConvs: 全部会话停止且宠物挂着忙态 → idle;有会话在跑保持忙;done/error/idle 不动', () => {
+  assert.equal(petStateAfterConvs('working', 0), 'idle');
+  assert.equal(petStateAfterConvs('thinking', 0), 'idle');
+  assert.equal(petStateAfterConvs('working', 1), 'working'); // 还有别的会话在跑
+  assert.equal(petStateAfterConvs('done', 0), 'done');       // done/error 由 3s 自动回 idle,不抢
+  assert.equal(petStateAfterConvs('error', 0), 'error');
+  assert.equal(petStateAfterConvs('idle', 0), 'idle');
 });
 
 run();

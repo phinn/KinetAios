@@ -367,6 +367,13 @@ export function petMetaFromConversations(
   return { running, confirm: pendingConfirms > 0 };
 }
 
+/** 会话表变化后的状态修正(纯函数,导出供测试):全部会话已停 + 当前挂着忙态 → idle。
+ *  State correction from the conversation table: everything stopped while busy → idle. */
+export function petStateAfterConvs(cur: PetState, running: number): PetState {
+  if (running === 0 && (cur === 'thinking' || cur === 'working')) return 'idle';
+  return cur;
+}
+
 /** 最近活跃会话 id(按 updatedAt;与渲染层 getActiveConvId 的回退语义一致)。
  *  Most recently active conversation (by updatedAt; matches the renderer's fallback). */
 export function pickActiveConv(convs: { id: string; updatedAt?: number }[]): string | null {
@@ -388,6 +395,13 @@ export function petOnConversations(
   sendPet('pet-badge', { running: meta.running });
   lastBadge = meta.running;
   setConfirm(meta.confirm);
+  // 全停拉回:取消/停止不发 done/error 事件(AgentLoop abort 路径静默 return,
+  // TaskManager.cancel 只 emitConversation),宠物若只吃事件流会永远停在 thinking/working。
+  // 会话表是真源 —— running 归零而宠物还挂着「忙」态,立即拉回 idle。
+  // Same for orphaned runs (engine died without emitting done).
+  // All sessions stopped but pet still showing busy → snap back to idle.
+  const next = petStateAfterConvs(curState, meta.running);
+  if (next !== curState) { curState = next; sendState(next); }
 }
 
 /** 推/清「待确认」态。Push or clear the pending-confirm state. */
