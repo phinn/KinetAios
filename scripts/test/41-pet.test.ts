@@ -5,9 +5,17 @@
 // 与状态映射,防止回退。
 // Desktop pet regression: pure contracts behind the click-through / drag path.
 import { assert, test, run } from './harness';
-import { computeTick, petStateFromEvent, PET_W, PET_H } from '../../src/main/pet';
+import { computeTick, petStateFromEvent, pickActiveConv, PET_W, PET_H } from '../../src/main/pet';
 
 const bounds = { x: 1000, y: 600, width: PET_W, height: PET_H };
+
+// 宠物投喂/截图的目标 = updatedAt 最大的会话(与渲染层 getActiveConvId 的回退语义一致)。
+// Feeding/screenshot targets the conversation with the latest updatedAt.
+test('pickActiveConv: 取 updatedAt 最大的会话;空表 → null;无 updatedAt 的排最后', () => {
+  assert.equal(pickActiveConv([]), null);
+  assert.equal(pickActiveConv([{ id: 'a' }, { id: 'b', updatedAt: 5 }, { id: 'c', updatedAt: 9 }]), 'c');
+  assert.equal(pickActiveConv([{ id: 'a' }, { id: 'b' }]), 'a');
+});
 
 test('computeTick: 光标在头中心(W/2, H·0.42)→ inside=true 且零偏移', () => {
   const r = computeTick(bounds, { x: 1000 + PET_W / 2, y: 600 + PET_H * 0.42 });
