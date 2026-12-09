@@ -204,8 +204,19 @@ scheduleBlink();
 // The window is click-through by default, yet mousemove still reaches us (forward mode). Use it
 // to tell main when the cursor is over the body, so click-through is OFF before the user presses —
 // otherwise mousedown lands on the window below and the drag never starts.
-root.addEventListener('mousemove', () => window.kinetPet?.hover(true));
-root.addEventListener('mouseleave', () => {
+// 挂在 document 上而不是 #pet:气泡/角标在 #pet-ui(body 下、#pet 之外),鼠标直接进气泡
+// 不经过 #pet;只听 #pet 就不会关穿透,气泡点击会穿到下层窗口(「待确认点了没反应」)。
+// Listen on document, not #pet: the bubble/badge live in #pet-ui (outside #pet), so entering
+// them never crosses #pet — click-through would stay on and the click would fall through.
+// 判定按「光标下有可见元素」(#pet-svg 或气泡),窗口四角/头顶的透明区不挡桌面。
+// "Over something visible" = the SVG body or the bubble; the transparent corners don't block.
+function overVisible(x: number, y: number): boolean {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return false;
+  return el.id === 'pet-bubble' || !!el.closest('#pet-svg, #pet-bubble');
+}
+document.addEventListener('mousemove', (e) => window.kinetPet?.hover(overVisible(e.clientX, e.clientY)));
+document.addEventListener('mouseleave', () => {
   if (!dragging) window.kinetPet?.hover(false);
 });
 
@@ -266,8 +277,22 @@ root.addEventListener('drop', (e) => {
   if (files.length) void window.kinetPet?.feed(files);
 });
 
-// 右键 → 与单击同一个原生菜单。Right-click → the same native menu.
-root.addEventListener('contextmenu', (e) => { e.preventDefault(); window.kinetPet?.menu(); });
+// 右键 → 与单击同一个原生菜单。菜单是模态的,收起时会吞掉 pointerup,所以弹出前先
+// 把本地拖动态收干净(主进程侧在菜单关闭时也会强制 endDrag)。
+// Right-click → the same native menu. The menu is modal and swallows the pointerup on
+// dismiss, so clear local drag state before popping (main also force-ends on close).
+root.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  // 只收拖动态、不触发单击(否则菜单会弹两次)。
+  // Clear drag state only — never arm the click timer (it would pop the menu twice).
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+  if (dragging) {
+    dragging = false;
+    root.classList.remove('dragging');
+    window.kinetPet?.dragEnd();
+  }
+  window.kinetPet?.menu();
+});
 
 // ── 主进程消息 / Messages from main ───────────────────────────────
 // 宠物窗加载与主窗同一份 preload(sandbox + contextIsolation),只多暴露一个 kinetPet。
