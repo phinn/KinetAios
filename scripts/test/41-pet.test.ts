@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { assert, test, run } from './harness';
 import { computeTick, petStateFromEvent, pickActiveConv, PET_W, PET_H } from '../../src/main/pet';
+import { convTitle } from '../../src/shared/types';
 
 const bounds = { x: 1000, y: 600, width: PET_W, height: PET_H };
 
@@ -80,6 +81,17 @@ test('pet-confirm / pet-badge: 主进程发 { on } / { running },渲染层按 .o
   assert.ok(/onBadge\(\(p\) => setBadge\(p\.running\)\)/.test(renderer), '渲染层应读 p.running');
   // 当裸值用 = 回归。Using the payload as a bare value is the regression.
   assert.ok(!/onConfirm\(\((pending|on|p)\) => \{ confirmPending = \1;/.test(renderer), '不得把对象当 boolean');
+});
+
+// 会话标题兜底(2026-12-09 实测):loadConversations 是 head 模式,turns 为空,右键菜单全部「(未命名)」。
+// Display title must fall back to firstPrompt when turns are not hydrated (head mode).
+test('convTitle: head 模式 turns 为空时走 firstPrompt;customTitle 优先;超长截断', () => {
+  const base = { customTitle: null, firstPrompt: '帮我把这个 xlsx 按月汇总', turns: [] as { prompt: string }[] };
+  assert.equal(convTitle(base), '帮我把这个 xlsx 按月汇总');
+  assert.equal(convTitle({ ...base, customTitle: '财务汇总' }), '财务汇总');
+  assert.equal(convTitle({ ...base, firstPrompt: undefined }), ''); // 三者皆空 → 空,不抛
+  assert.equal(convTitle({ ...base, firstPrompt: undefined, turns: [{ prompt: '已加载的首轮' }] }), '已加载的首轮');
+  assert.equal(convTitle({ ...base, firstPrompt: 'x'.repeat(60) }, 10).length, 10);
 });
 
 run();

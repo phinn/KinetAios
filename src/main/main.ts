@@ -56,6 +56,7 @@ import { VoiceChat } from './VoiceChat';
 import { getWeComBridge, setTaskManagerForWeCom } from './wecom';
 import { getFeishuBridge, setTaskManagerForFeishu } from './feishu';
 import type { AgentEvent, AppSettings, BudgetAlert, ConfigSnapshot, Conversation, ContextMode, CustomTool, EngineKind, GitActionKind, GitActionResult, GitChange, GitCommit, GitDiffResult, GitSnapshot, Pipeline, PromptTemplate, RuleConfig, Turn, ChatMsg, VoiceChatEventPayload } from '../shared/types';
+import { convTitle } from '../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -377,7 +378,7 @@ const emitter: TaskManagerEmitter = {
   emitConversation(conv: Conversation) {
     // 宠物角标/确认态随会话表变化刷新(运行中数量、是否有确认挂起)。
     // Refresh the pet's running badge / confirm state on every conversation change.
-    petOnConversations(taskManager.list().map((c) => ({ id: c.id, title: c.customTitle || c.turns[0]?.prompt.slice(0, 40) || '', status: c.status, running: c.status === 'running', updatedAt: c.updatedAt })));
+    petOnConversations(taskManager.list().map((c) => ({ id: c.id, title: convTitle(c), status: c.status, running: c.status === 'running', updatedAt: c.updatedAt })));
     if (conv.status !== 'running') {
       // 终态立即发,并撤销该 conv 的待发合并快照(本条已是最新)。
       convBroadcastPending.delete(conv.id);
@@ -438,8 +439,8 @@ const emitter: TaskManagerEmitter = {
     const lastTurn = conv.turns[conv.turns.length - 1];
     const snippet = (kind === 'error' ? (lastTurn?.error ?? '') : (lastTurn?.answer ?? ''))
       .replace(/[#*`>\-\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const convTitle = conv.customTitle || conv.turns[0]?.prompt.slice(0, 40) || t(lang, 'notify.noTitle');
-    const body = `${convTitle}${snippet ? '\n' + snippet : ''}`;
+    const convT = convTitle(conv) || t(lang, 'notify.noTitle');
+    const body = `${convT}${snippet ? '\n' + snippet : ''}`;
     try {
       const n = new Notification({ title, body: body.slice(0, 120) });
       // 点击通知 → 聚焦主窗 + 切到对应会话(用户从通知直接进入上下文,不等侧栏翻找)
@@ -1634,7 +1635,7 @@ if (!gotLock) {
     // Pet capabilities: snapshots, confirm queue, send/cancel/focus/new (the pet is a status panel + launcher).
     setPetDeps({
       conversations: () => taskManager.list().map((c) => ({
-        id: c.id, title: c.customTitle || c.turns[0]?.prompt.slice(0, 40) || '', status: c.status, running: c.status === 'running', updatedAt: c.updatedAt,
+        id: c.id, title: convTitle(c), status: c.status, running: c.status === 'running', updatedAt: c.updatedAt,
       })),
       pendingConfirms: () => pendingConfirms.size,
       send: async (id, text) => {

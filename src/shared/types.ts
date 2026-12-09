@@ -1518,11 +1518,21 @@ export function rid(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 }
 
-// Apply one streaming event to a conversation's current (last) turn. Single source of truth —
-// main calls it then persists; renderer calls it to update the view. Mirrors Swift apply().
+// 会话显示标题:customTitle → firstPrompt → 已加载的 turns[0] → ''。
+// loadConversations 是 head 模式(turns: []),直接读 turns[0]?.prompt 在侧栏/NEXUS/宠物/通知/导出
+// 里全是空串(2026-12-09 宠物右键菜单实测「(未命名)」)。所有要标题的地方统一走这里。
+// Display title: customTitle → firstPrompt → hydrated turns[0] → ''.
+// loadConversations returns head-mode rows (turns: []), so turns[0]?.prompt alone is always empty.
+export function convTitle(c: Pick<Conversation, 'customTitle' | 'firstPrompt' | 'turns'>, max = 40): string {
+  const t = c.customTitle || c.firstPrompt || c.turns[0]?.prompt || '';
+  return t.length > max ? t.slice(0, max) : t;
+}
+
 // 单 turn traj 记录上限(条)。每条文本截断 2K,200 条 ≈ 400KB 封顶。
 const TRAJ_MAX_RECORDS = 200;
 
+// Apply one streaming event to a conversation's current (last) turn. Single source of truth —
+// main calls it then persists; renderer calls it to update the view. Mirrors Swift apply().
 export function applyEvent(conv: Conversation, ev: AgentEvent): void {
   const t = conv.turns[conv.turns.length - 1];
   if (!t) return;

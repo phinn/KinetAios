@@ -2,6 +2,7 @@ import { app as __app } from 'electron';
 import __path from 'node:path';
 import { getBrand } from '../brand'; // ⚠️ 必须在这组 import 里:编译成 CJS 后 require 按声明顺序排放,
 import { applyPetSetting, petLangChanged } from '../pet';
+import { convTitle } from '../../shared/types';
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, webContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -302,7 +303,7 @@ export function register(): void {
       }
       const win = (__dw => __dw && !__dw.isDestroyed() ? __dw : undefined)(deps.dashboardWin());
       const r = win
-        ? await dialog.showSaveDialog(win, { defaultPath: `${conv.customTitle || conv.turns[0]?.prompt.slice(0, 30) || 'session'}.${ext}`, filters: [{ name: format.toUpperCase(), extensions: [ext] }] })
+        ? await dialog.showSaveDialog(win, { defaultPath: `${convTitle(conv, 30) || 'session'}.${ext}`, filters: [{ name: format.toUpperCase(), extensions: [ext] }] })
         : await dialog.showSaveDialog({ defaultPath: `session.${ext}`, filters: [{ name: format.toUpperCase(), extensions: [ext] }] });
       if (r.canceled || !r.filePath) return { ok: false, error: t(getSettings().lang, 'common.cancelled') };
       fs.writeFileSync(r.filePath, content, 'utf8');
@@ -388,7 +389,7 @@ export function register(): void {
       if (!state.conv) return { ok: false, error: '无效的会话 JSON' };
       const c = state.conv;
       const conv = deps.taskManager().newConversation(c.cwd || os.homedir(), c.engine || 'direct');
-      conv.customTitle = `[交接] ${c.customTitle || c.turns[0]?.prompt.slice(0, 20) || 'Session'}`;
+      conv.customTitle = `[交接] ${convTitle(c, 20) || 'Session'}`;
       conv.turns = c.turns ?? [];
       conv.directHistory = c.directHistory ?? [];
       conv.engineSessionId = c.engineSessionId ?? null;
