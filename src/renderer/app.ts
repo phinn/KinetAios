@@ -7046,6 +7046,10 @@ async function showSettings() {
           <option value="classic" ${(s.townStyle ?? 'classic') === 'classic' ? 'selected' : ''}>${tr('settings.townStyle.classic')}</option>
           <option value="minecraft" ${s.townStyle === 'minecraft' ? 'selected' : ''}>${tr('settings.townStyle.minecraft')}</option>
         </select></div>
+        <!-- 桌面宠物开关:本质是桌面外观项,原在「引擎」tab 不易发现,2026-12-10 挪到「外观」;ID 不变,保存链路零改动
+             Desktop pet switch: it's a desktop-appearance item, moved from the engine tab (hard to discover); same id, save path untouched -->
+        <div class="field-cb"><span class="switch"><input type="checkbox" id="s-pet-enabled" ${s.petEnabled ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-pet-enabled">${tr('settings.pet')}</label></div>
+        <div class="field-desc">${tr('settings.pet.desc')}</div>
       </div>
       <div class="s-section">
       <h3>${tr('settings.appIcon')}</h3>
@@ -7095,8 +7099,6 @@ async function showSettings() {
         <h3>${tr('settings.sec.agent')}</h3>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-plan" ${s.planMode ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-plan">${tr('settings.plan')}</label></div>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-notify-done" ${s.notifyOnDone ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-notify-done">${tr('settings.notifyOnDone')}</label></div>
-        <div class="field-cb"><span class="switch"><input type="checkbox" id="s-pet-enabled" ${s.petEnabled ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-pet-enabled">${tr('settings.pet')}</label></div>
-        <div class="field-desc">${tr('settings.pet.desc')}</div>
         <div class="field-desc">${tr('settings.notifyOnDone.desc')}</div>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-cu-background" ${s.computerUseBackground ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-cu-background">${tr('settings.computerUseBackground')}</label></div>
         <div class="field-desc">${tr('settings.computerUseBackground.desc')}</div>
