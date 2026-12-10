@@ -634,11 +634,13 @@
    这是 Liquid Glass 视觉的核心:没有丰富的底层色彩就没有"玻璃感"。 */
 [data-theme="tahoe"] body {
   background:
-    radial-gradient(ellipse 60% 50% at 10% 15%, rgba(10,132,255,0.36), transparent 60%),
-    radial-gradient(ellipse 50% 45% at 92% 10%, rgba(255,105,180,0.24), transparent 55%),
-    radial-gradient(ellipse 55% 50% at 75% 85%, rgba(0,199,190,0.22), transparent 55%),
-    radial-gradient(ellipse 45% 55% at 12% 80%, rgba(175,82,222,0.20), transparent 55%),
-    radial-gradient(ellipse 35% 30% at 50% 50%, rgba(255,235,180,0.22), transparent 60%),
+    /* 2026-12-10 降噪:各色斑透明度 ↓40%(0.36→0.22 / 0.24→0.14 / 0.22→0.13 / 0.20→0.12 / 0.22→0.13)
+       原值在 1920 宽屏上把正文对比度拉低、强调色失去稀缺性;减淡后保留"玻璃透色"但不抢正文 */
+    radial-gradient(ellipse 60% 50% at 10% 15%, rgba(10,132,255,0.22), transparent 60%),
+    radial-gradient(ellipse 50% 45% at 92% 10%, rgba(255,105,180,0.14), transparent 55%),
+    radial-gradient(ellipse 55% 50% at 75% 85%, rgba(0,199,190,0.13), transparent 55%),
+    radial-gradient(ellipse 45% 55% at 12% 80%, rgba(175,82,222,0.12), transparent 55%),
+    radial-gradient(ellipse 35% 30% at 50% 50%, rgba(255,235,180,0.13), transparent 60%),
     var(--bg);
 }
 /* Tahoe: 侧边栏 — 半透明白雾玻璃 + 顶部高光带 + 右侧装饰线 */
@@ -668,6 +670,11 @@
   width: 1px;
   background: linear-gradient(180deg, transparent, rgba(10,132,255,0.30) 30%, rgba(175,82,222,0.30) 70%, transparent);
   z-index: 1;
+}
+/* Tahoe: 正文区雾化 — #chat-view 是 #turns(滚动容器)的父级,在这里铺一层白雾,
+   视口级固定不随滚动移动,给正文提供稳定底色、隔离底层色斑(2026-12-10 降噪) */
+[data-theme="tahoe"] #chat-view {
+  background: linear-gradient(180deg, rgba(255,255,255,0.34), rgba(255,255,255,0.42));
 }
 /* Tahoe: 全局毛玻璃(精致版) — 卡片/面板/气泡/设置页多层叠 */
 [data-theme="tahoe"] .msg .bubble,
@@ -825,10 +832,27 @@
 [data-theme="tahoe"] #conv-list > li:hover {
   background: rgba(10,132,255,0.06);
 }
+/* 2026-12-10 强调色收敛:active 不再用蓝底,改中性白雾 + 左侧 2px 强调条。
+   蓝色只留给主操作/running 态,会话列表里"当前项"用位置(左条)而非颜色表达。
+   基础规则(#conv-list > li.active)是 accent 10% 混色底 + accent 标题色,这里必须一并覆盖标题色,
+   否则蓝底虽去、标题仍蓝,整行还是"蓝色选中态" */
 [data-theme="tahoe"] #conv-list > li.active {
-  background: rgba(10,132,255,0.14);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.45);
+  /* 复用主题玻璃配方(与气泡/卡片同源):半透明白 + backdrop-filter,才是本主题的"中性白"。
+     曾试 rgba 白(透出侧栏蓝紫渐变→偏蓝)和 --bg-elev(#e8f0fa 自带蓝调)均不够中性 */
+  background: var(--glass-bg-soft);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 1px 0 rgba(255,255,255,0.45), 0 1px 3px rgba(10,40,80,0.08);
 }
+[data-theme="tahoe"] #conv-list > li.active .title { color: var(--text); }
+/* 项目分组(grouped 为默认侧栏模式)下的子任务 active 同口径,避免同一侧栏两种选中样式 */
+[data-theme="tahoe"] .sb-proj-tasks li.active {
+  background: var(--glass-bg-soft);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
+  box-shadow: inset 2px 0 0 var(--accent), 0 1px 3px rgba(10,40,80,0.08);
+}
+[data-theme="tahoe"] .sb-proj-tasks li.active .title { color: var(--text); }
 /* Tahoe: 分段按钮 active 更亮 + 顶高光 */
 [data-theme="tahoe"] .seg-btn.active {
   background: linear-gradient(180deg, #f5fafe 0%, #dceaf6 100%);
