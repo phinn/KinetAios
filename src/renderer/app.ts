@@ -502,6 +502,19 @@ function applyI18nDOM(): void {
         } else {
           merged.turns = [...prev.turns, fresh];
         }
+      } else if (conv.turns.length && prev.turns.length) {
+        // 终态升级(2026-12-16「点取消还是三个点」):取消不走 done/error 事件,
+        // TaskManager.cancel 原地写 done/error 后广播;超重会话(>600K)广播被瘦身成
+        // turns=[last]+turnsLoaded:false 进到这里,而 turnCount 不变 → 上面的增量分支
+        // 跳过,本地 done=false 的 streaming turn 被保留 → 三点+spinner 永久残留。
+        // 判据:同一轮(prompt 相同)且广播版已终态、本地版未终态 → 必须并入广播版。
+        // Terminal upgrade on the SAME turn (cancel path): slim broadcast carries the
+        // finished turn but turnCount didn't grow — merge it in or the typing dots stay.
+        const fresh = conv.turns[conv.turns.length - 1];
+        const prevLast = prev.turns[prev.turns.length - 1];
+        if (fresh && prevLast && prevLast.prompt === fresh.prompt && !prevLast.done && fresh.done) {
+          merged.turns = [...prev.turns.slice(0, -1), fresh];
+        }
       }
       convs.set(conv.id, merged);
     } else if (conv.id !== selectedId && prev?.turnsLoaded !== true && conv.turnsLoaded !== false && conv.turns.length > 1) {
@@ -579,7 +592,11 @@ function applyI18nDOM(): void {
     // 不挡的话取消后文本继续上屏滚动(2026-12-09「点停止界面还在动」)。
     // 主进程以 emitConversation 快照为准已终态收敛,这里丢弃一切非 running 事件。
     // Terminal echo gate: drop stray events after the conversation left 'running'.
-    if (conv.status !== 'running') return;
+    // 2026-12-16 修复:done/error 不能拦 —— 取消路径 send() 已乐观置 ready,主进程
+    // 广播的 done 是渲染层把 pending 步骤标中断、typing 三点消失、stopClass 复位的
+    // 唯一信号;拦掉 = 「点取消还是三个点」(2026-12-16 用户截图实证)。token/tool/
+    // cost/status 才是残响。applyEvent 对 done 幂等(重复 done 只是重标 t.done)。
+    if (conv.status !== 'running' && ev.type !== 'done' && ev.type !== 'error') return;
     applyEvent(conv, ev);
     if (convId === selectedId) {
       if (ev.type === 'token') {
@@ -9988,11 +10005,26 @@ function openPathExternal(path: string): void {
       }
       void send();
     }
-    // Escape 清空输入框(slash menu 已关闭时) / Escape clears composer when slash menu is closed
-    if (e.key === 'Escape' && slashMenu.hidden) {
-      composer.value = '';
-      autosize(composer);
-      composer.focus();
+    // Escape:运行中 = 停止任务(cancel,语义同 ⏹ 按钮);空闲/有草稿时 = 清空输入框。
+    // 2026-12-16:此前「停止」只有右下角 13px 小图标,⌘Enter 又叫「打断」(实为注入不停止),
+    // 用户把打断当取消 → 任务停不下来。Esc 停止是对标 Claude Code 的肌肉记忆。
+    // Escape while running = stop the turn (same as the ⏹ button); idle = clear composer.
+    // 2026-12-16b:harness 取证发现原条件带「无草稿/无附件」前置 —— 运行中打字时按 Esc
+    // 不停任务反而清光草稿(破坏性误伤)。改为:running 时 Esc 一律停止,草稿保留
+    // (send() 的 cancel 分支不动 composer,停完可改词重发);斜杠/@ 菜单打开时
+    // Esc 仍先关菜单(上游分支已处理,层级正确)。
+    if (e.key === 'Escape') {
+      const runningConv = selectedId ? convs.get(selectedId) : undefined;
+      if (runningConv?.status === 'running') {
+        e.preventDefault();
+        void send(); // send() 复用:running 分支内部就是 api.cancel + 按钮复位
+        return;
+      }
+      if (slashMenu.hidden) {
+        composer.value = '';
+        autosize(composer);
+        composer.focus();
+      }
     }
   });
   composer.addEventListener('input', () => {
@@ -11086,7 +11118,18 @@ async function send() {
     viewMode = 'hold';
     userAtBottom = false;
     scrollDownScheduled = false;
-    try { await api.cancel(selectedId); } finally { sending = false; }
+    try {
+      await api.cancel(selectedId);
+    } catch (err) {
+      // cancel IPC 失败(handler 抛错/AC 已被引擎收尾删除的窗口)不能静默:
+      // 状态被我们在上面乐观置回 ready,若真没停成会被下一个 token 打回 running。
+      // 显式 toast + 恢复 running 态渲染,让用户知道"没停掉",而不是以为点了没反应。
+      if (conv) conv.status = 'running';
+      renderHead(conv);
+      uxToast.err(tr('toast.cancelFailed', { msg: (err as Error)?.message ?? String(err) }));
+    } finally {
+      sending = false;
+    }
     return;
   }
   closeSlash();
