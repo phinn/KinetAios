@@ -9350,6 +9350,25 @@ function closeMoreMenu() {
   document.getElementById('m-timeline')!.onclick = () => { closeMoreMenu(); showTimeline(); };
   document.getElementById('m-mgraph')!.onclick = () => { closeMoreMenu(); void api.openMemoryGraph(); };
 
+  // 减少透明度:全局关掉毛玻璃模糊(localStorage 持久化,重启保持)。
+  // 玻璃只该出现在"浮在内容之上"的层;长时间盯屏或机器吃力时一键关掉更清爽。
+  {
+    const tpBtn = document.getElementById('m-transparency');
+    if (tpBtn) {
+      const applyTransparency = (on: boolean): void => {
+        if (on) document.documentElement.dataset.transparency = 'reduced';
+        else delete document.documentElement.dataset.transparency;
+        tpBtn.setAttribute('aria-pressed', String(on));
+      };
+      applyTransparency(localStorage.getItem('reduce-transparency') === '1');
+      tpBtn.onclick = () => {
+        const on = document.documentElement.dataset.transparency !== 'reduced';
+        try { localStorage.setItem('reduce-transparency', on ? '1' : '0'); } catch { /* quota */ }
+        applyTransparency(on);
+      };
+    }
+  }
+
   // 插件 Panel 入口(v2.1): 动态添加到 ⋯ 更多菜单底部
   // Plugin Panel entries (v2.1): dynamically appended to the ⋯ more menu
   void loadPluginPanels().then(() => { rebuildPluginPanelMenu(); });

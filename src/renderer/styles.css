@@ -39,11 +39,13 @@
   /* ═══ Shadow / Depth System ═══
      4 层投影系统 — 从微弱到深度,模拟 macOS Big Sur+ 的层次感。
      全站通过 var(--shadow-sm/md/lg/xl) 引用,确保一致。 */
-  --shadow-xs: 0 1px 2px rgba(0,0,0,0.24);
-  --shadow-sm: 0 2px 6px rgba(0,0,0,0.28), 0 1px 2px rgba(0,0,0,0.20);
-  --shadow-md: 0 4px 14px rgba(0,0,0,0.32), 0 2px 4px rgba(0,0,0,0.22);
-  --shadow-lg: 0 8px 28px rgba(0,0,0,0.38), 0 4px 10px rgba(0,0,0,0.26);
-  --shadow-xl: 0 20px 56px rgba(0,0,0,0.48), 0 8px 20px rgba(0,0,0,0.32);
+  /* 投影用带背景色相的墨色(偏冷蓝黑),不用纯黑:纯黑阴影在深灰底上会发"脏",
+     带色相的阴影与底色同族,层次更干净。 */
+  --shadow-xs: 0 1px 2px rgba(6,8,14,0.26);
+  --shadow-sm: 0 2px 6px rgba(6,8,14,0.30), 0 1px 2px rgba(6,8,14,0.22);
+  --shadow-md: 0 4px 14px rgba(6,8,14,0.34), 0 2px 4px rgba(6,8,14,0.24);
+  --shadow-lg: 0 8px 28px rgba(6,8,14,0.40), 0 4px 10px rgba(6,8,14,0.28);
+  --shadow-xl: 0 20px 56px rgba(6,8,14,0.50), 0 8px 20px rgba(6,8,14,0.34);
   --shadow-accent: 0 4px 16px color-mix(in srgb, var(--accent) 25%, transparent);
   --shadow-focus: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
 
@@ -201,29 +203,30 @@
   --text:        #e8eaf2;
   --text-dim:    #8b8fa8;
   --text-faint:  #5a5e78;
-  --accent:      #c4a7ff;
-  --accent-dim:  #6b5d9e;
+  --accent:      #b3a4e6;   /* 降饱和的极光紫(原 #c4a7ff 饱和度 100%,是最典型的 AI 配色) */
+  --accent-dim:  #5f568a;
   --accent-fg:   #0d0e14;
   --ok:          #7eeab5;
   --err:         #f08a7a;
-  --run:         #c4a7ff;
+  --run:         #b3a4e6;
   --code-bg:     #0a0b10;
 
   /* Aurora 专属:极光渐变色系 + 光晕参数 */
-  --aurora-1:    #c4a7ff;   /* 紫罗兰 */
+  --aurora-1:    #b3a4e6;   /* 紫罗兰(降饱和) */
   --aurora-2:    #7eeab5;   /* 极光绿 */
   --aurora-3:    #74c5ff;   /* 冰川蓝 */
-  --aurora-glow: 0 0 40px rgba(196,167,255,.15);
+  --aurora-glow: 0 0 40px rgba(179,164,230,.10);
   --glass-bg:    rgba(22,24,36,.65);
   --glass-blur:  16px;
 
-  --shadow-xs: 0 1px 2px rgba(0,0,0,0.40);
-  --shadow-sm: 0 2px 8px rgba(0,0,0,0.44), 0 1px 2px rgba(0,0,0,0.30);
-  --shadow-md: 0 4px 16px rgba(0,0,0,0.48), 0 2px 4px rgba(0,0,0,0.32);
-  --shadow-lg: 0 8px 32px rgba(0,0,0,0.54), 0 4px 12px rgba(0,0,0,0.36);
-  --shadow-xl: 0 24px 64px rgba(0,0,0,0.60), 0 8px 24px rgba(0,0,0,0.40);
-  --shadow-accent: 0 4px 20px rgba(196,167,255,0.30);
-  --shadow-focus: 0 0 0 3px rgba(196,167,255,0.16);
+  /* 投影与底色同族(深空蓝黑),不用纯黑 */
+  --shadow-xs: 0 1px 2px rgba(4,6,16,0.42);
+  --shadow-sm: 0 2px 8px rgba(4,6,16,0.46), 0 1px 2px rgba(4,6,16,0.32);
+  --shadow-md: 0 4px 16px rgba(4,6,16,0.50), 0 2px 4px rgba(4,6,16,0.34);
+  --shadow-lg: 0 8px 32px rgba(4,6,16,0.56), 0 4px 12px rgba(4,6,16,0.38);
+  --shadow-xl: 0 24px 64px rgba(4,6,16,0.62), 0 8px 24px rgba(4,6,16,0.42);
+  --shadow-accent: 0 4px 20px rgba(179,164,230,0.22);
+  --shadow-focus: 0 0 0 3px rgba(179,164,230,0.16);
 
   /* ── 表面 token:深空半透明面板 ── */
   --surface-header: rgba(16,18,28,.72);
@@ -270,46 +273,49 @@
   opacity: .6;
   z-index: 1;
 }
-/* Aurora: 卡片/面板毛玻璃效果 */
+/* Aurora: 浮层(弹窗)保留毛玻璃;内容面板回实色 ——
+   玻璃只留给"浮在内容之上"的层,正文面板玻璃化会让整屏发灰、且拖动时持续重算模糊。 */
+[data-theme="aurora"] .modal-card {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
 [data-theme="aurora"] .msg .bubble,
-[data-theme="aurora"] .modal-card,
 [data-theme="aurora"] #settings-view,
 [data-theme="aurora"] .s-section,
 [data-theme="aurora"] #wb .card,
 [data-theme="aurora"] #timeline-view .card,
 [data-theme="aurora"] .mm-row,
 [data-theme="aurora"] .mem-tl-item {
-  background: var(--glass-bg);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  background: var(--bg-elev);
 }
-/* Aurora: 主按钮渐变 + 微光晕 */
+/* Aurora: 主按钮 — 纯色 + 同色系柔影(去掉紫→蓝 135° 渐变:那是 AI 味的来源) */
 [data-theme="aurora"] button.primary {
-  background: linear-gradient(135deg, var(--aurora-1), var(--aurora-3));
-  color: #fff;
-  border: none;
-  box-shadow: 0 2px 12px rgba(196,167,255,.25);
+  background: var(--accent);
+  color: var(--accent-fg);
+  border: 1px solid color-mix(in srgb, var(--accent) 72%, #000);
+  box-shadow: 0 1px 0 rgba(255,255,255,.14) inset, 0 2px 10px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 [data-theme="aurora"] button.primary:hover {
-  filter: brightness(1.12);
-  box-shadow: 0 4px 18px rgba(196,167,255,.35);
+  background: color-mix(in srgb, var(--accent) 90%, #fff);
+  box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 4px 16px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+[data-theme="aurora"] button.primary:active {
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 /* Aurora: 焦点态用极光色辉光 */
 [data-theme="aurora"] input:focus,
 [data-theme="aurora"] textarea:focus,
 [data-theme="aurora"] select:focus {
   border-color: var(--aurora-1);
-  box-shadow: 0 0 0 3px rgba(196,167,255,.12);
+  box-shadow: 0 0 0 3px rgba(179,164,230,.12);
 }
-/* Aurora: accent 链接/高亮用渐变 */
+/* Aurora: 链接用纯色 accent(原为紫→蓝渐变文字:渐变字不可选中、对比度不稳,且是典型 AI 味) */
 [data-theme="aurora"] a {
-  background: linear-gradient(90deg, var(--aurora-1), var(--aurora-3));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: var(--accent);
 }
-/* Aurora: 用户气泡用极光渐变边框 */
-/* Aurora 用户气泡:跟随 base 中性 chip,毛玻璃已由 .msg .bubble 共享规则提供 */
+/* Aurora 用户气泡:跟随 base 中性 chip */
 /* Aurora: 滚动条极光色 */
 [data-theme="aurora"] ::-webkit-scrollbar-thumb {
   background: var(--accent-dim);
@@ -317,8 +323,8 @@
 [data-theme="aurora"] ::-webkit-scrollbar-thumb:hover {
   background: var(--aurora-1);
 }
-/* Aurora: dot 状态指示灯用极光绿 */
-[data-theme="aurora"] .dot.running { background: var(--aurora-1); box-shadow: 0 0 8px rgba(196,167,255,.4); }
+/* Aurora: dot 状态指示灯(去掉紫色外发光:发光只该用在真正发光的东西上) */
+[data-theme="aurora"] .dot.running { background: var(--aurora-1); }
 /* Aurora: 选中态 tab/会话用极光色 */
 [data-theme="aurora"] .cht.active,
 [data-theme="aurora"] .conv-item.active {
@@ -327,17 +333,14 @@
 [data-theme="aurora"] .cht.active {
   border-bottom-color: var(--aurora-1);
 }
-/* Aurora: 标题/brand 使用渐变文字 */
+/* Aurora: 标题/brand 用纯色 accent(原三色渐变文字) */
 [data-theme="aurora"] .brand {
-  background: linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: var(--accent);
 }
 /* Aurora: ghost 按钮 hover 带极光微光 */
 [data-theme="aurora"] button.ghost:hover {
   color: var(--aurora-1);
-  background: rgba(196,167,255,.08);
+  background: rgba(179,164,230,.08);
 }
 /* Aurora: 输入框/textarea 微妙极光边框 */
 [data-theme="aurora"] input,
@@ -742,33 +745,29 @@
   backdrop-filter: blur(var(--glass-blur-lg)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
   -webkit-backdrop-filter: blur(var(--glass-blur-lg)) saturate(var(--glass-saturate)) brightness(var(--glass-bright));
 }
-/* Tahoe: 主按钮 — systemBlue 液态按钮(三段渐变 + 顶高光 + 边光) */
+/* Tahoe: 主按钮 — 纯色 systemBlue + 同色系柔影。
+   原为 Aqua 时代的三段高光渐变 + 上下内高光带:那种"果冻按钮"在今天的界面里显旧,
+   也和主题其余部分的克制质感不一致。保留的只有一层极淡的顶部内高光。 */
 [data-theme="tahoe"] button.primary {
-  background: linear-gradient(180deg, #409cff 0%, #0a84ff 50%, #0066cc 100%);
+  background: var(--accent);
   color: var(--accent-fg);
-  border: 1px solid rgba(140,200,255,0.50);
+  border: 1px solid color-mix(in srgb, var(--accent) 78%, #000);
   box-shadow:
-    0 1px 0 rgba(255,255,255,0.45) inset,     /* 顶部高光带 */
-    0 -1px 0 rgba(0,40,100,0.25) inset,       /* 底部阴影带 */
-    0 2px 8px rgba(10,132,255,0.30),          /* 外光晕 */
-    0 4px 16px rgba(10,132,255,0.15);         /* 长投影 */
+    0 1px 0 rgba(255,255,255,0.22) inset,                              /* 顶部一线内高光 */
+    0 2px 10px color-mix(in srgb, var(--accent) 26%, transparent);     /* 同色系柔影 */
   font-weight: 600;
 }
 [data-theme="tahoe"] button.primary:hover {
-  background: linear-gradient(180deg, #66b3ff 0%, #2b95ff 50%, #0a80e0 100%);
+  background: color-mix(in srgb, var(--accent) 92%, #fff);
   filter: none;
   box-shadow:
-    0 1px 0 rgba(255,255,255,0.55) inset,
-    0 -1px 0 rgba(0,40,100,0.30) inset,
-    0 4px 16px rgba(10,132,255,0.40),
-    0 8px 28px rgba(10,132,255,0.20);
+    0 1px 0 rgba(255,255,255,0.28) inset,
+    0 6px 22px color-mix(in srgb, var(--accent) 32%, transparent);
   transform: translateY(-1px);
 }
 [data-theme="tahoe"] button.primary:active {
-  background: linear-gradient(180deg, #0066cc 0%, var(--accent) 50%, #004999 100%);
-  box-shadow:
-    0 1px 0 rgba(255,255,255,0.20) inset,
-    inset 0 1px 3px rgba(0,40,100,0.30);
+  background: color-mix(in srgb, var(--accent) 86%, #000);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 28%, transparent);
   transform: translateY(0);
 }
 /* Tahoe: 焦点态 — Apple 标准 4px focus ring(系统蓝) */
@@ -7334,3 +7333,88 @@ html.anim-paused #sidebar {
 .link-preview-overlay .lp-err-hint { padding: 0 40px; color: var(--text-faint); font-size: 12px; }
 /* webview 模式铺满内容区 */
 .link-preview-overlay .lp-body webview { display: block; width: 100%; height: 100%; }
+
+/* ════════════════════════════════════════════════════════════════════════════
+   2026-12 打磨:焦点环兜底 / 按压反馈 / 通用骨架 / 减少透明度
+   放在文件末尾是刻意的:与主题块同特异性时,后声明者胜出。
+   ════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 焦点环兜底 ──
+   不少组件用更高特异性的 `outline: none` 把全局 :focus-visible 抵消了
+   (.s-tab:focus、#chat-search input、#palette-input …),键盘用户在这些控件上看不到焦点。
+   这里按选择器逐一补回。 */
+.s-tab:focus-visible,
+.git-dialog input:focus-visible,
+.git-dialog textarea:focus-visible,
+#chat-search input:focus-visible,
+#palette-input:focus-visible,
+#jump-input:focus-visible,
+.settings-search:focus-visible,
+.s-plugin-search:focus-visible,
+.s-plugin-engine-setting input:focus-visible,
+.mcp-form input:focus-visible,
+.mcp-form select:focus-visible,
+.mcp-form textarea:focus-visible,
+.ctx-insp-editor:focus-visible,
+.mm-filter:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ── 按压反馈 ──
+   全站 :hover 222 处、:active 仅 31 处:多数可点元素按下时毫无反馈。
+   用 :where() 把特异性压到 0,组件自带的 :active 规则照常生效;
+   用独立属性 scale 而非 transform,避免覆盖元素自身的 transform(居中/位移动画)。 */
+:where(button, [role="button"], .chip, .conv-item, .sb-more-item, .sb-theme-item, .cht, .fp-tab, .ctx-item, .tool, .gh-btn):not(:disabled):active {
+  scale: 0.98;
+}
+
+/* ── 通用骨架屏 ──
+   与会话懒加载的 .sk-bubble 同一套扫光;列表/面板类视图直接复用。 */
+.sk-list { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.sk-line,
+.sk-block {
+  background: linear-gradient(100deg, var(--bg-elev) 40%, var(--bg-elev-2) 50%, var(--bg-elev) 60%) var(--bg-elev);
+  background-size: 200% 100%;
+  animation: sk-shimmer 1.4s var(--ease-in-out) infinite;
+}
+.sk-line { height: 10px; border-radius: var(--r-sm); }
+.sk-line.w-40 { width: 40%; }
+.sk-line.w-60 { width: 60%; }
+.sk-line.w-80 { width: 80%; }
+.sk-line:nth-child(2) { animation-delay: 0.12s; }
+.sk-line:nth-child(3) { animation-delay: 0.24s; }
+.sk-line:nth-child(4) { animation-delay: 0.36s; }
+.sk-block { border-radius: var(--r-lg); }
+@media (prefers-reduced-motion: reduce) {
+  .sk-bubble, .sk-line, .sk-block { animation: none; }
+}
+
+/* ── 减少透明度 ──
+   玻璃只该出现在"浮在内容之上"的层;需要专注或机器吃力时,一键全局关掉模糊。
+   由 <html data-transparency="reduced"> 触发(app.ts 写入,localStorage 持久化)。 */
+[data-transparency="reduced"] {
+  --glass-blur: 0px;
+  --glass-blur-lg: 0px;
+  --glass-saturate: 1;
+  --glass-bright: 1;
+  --serene-blur: 0px;
+  --glass-bg: var(--bg-elev);
+  --glass-bg-hover: var(--bg-elev-2);
+  --glass-bg-soft: var(--bg-elev);
+  --glass-bg-deep: var(--bg);
+  --surface-header: var(--bg-side);
+  --surface-input: var(--bg-input);
+  --surface-pane: var(--bg-side);
+  --surface-chip: var(--bg-elev);
+}
+[data-transparency="reduced"] *,
+[data-transparency="reduced"] *::before,
+[data-transparency="reduced"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 减少透明度开关的按下态(侧栏「更多 → 外观」) */
+.sb-more-item[aria-pressed="true"] { color: var(--accent); }
+.sb-more-item[aria-pressed="true"] .sb-mi-label::after { content: ' ✓'; }

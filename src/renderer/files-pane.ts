@@ -268,6 +268,10 @@ function mountSinglePanel(root: HTMLElement, lang: Lang, menu: HTMLElement, setM
       treeEl.innerHTML = `<div class="files-empty">${tr('files.noCwd')}</div>`;
       return;
     }
+    // 目录读取期间先铺骨架行,避免面板在"空白 → 突然铺满"之间跳变
+    treeEl.innerHTML = '<div class="sk-list">'
+      + '<div class="sk-line w-60"></div><div class="sk-line w-80"></div><div class="sk-line w-40"></div><div class="sk-line w-60"></div>'
+      + '</div>';
     const r = await api.listDir(cwd);
     if (!r.ok) {
       treeEl.innerHTML = `<div class="files-empty">${tr('files.errRead', { msg: r.error ?? '' })}</div>`;
