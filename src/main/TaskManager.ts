@@ -320,9 +320,29 @@ export class TaskManager {
     const conv = this.convs.get(convId);
     if (!conv) return; // 会话已删:吞掉(与 applyAndPersist 的迟到事件策略一致)
     this.hydrate(convId);
-    // 收尾 handoff turn(deep→Job 交接的未完 turn):结果已回贴,标记完成防死转圈
-    const ho = [...conv.turns].reverse().find((x) => x.handoffPending);
-    if (ho) { ho.done = true; ho.handoffPending = false; }
+    // 终局复位(必须最先做):handoff 的 done 事件把 conv.status 特意留在 running(等这条
+    // 回贴补终局),修前这里从不翻回 ready → 状态永久卡 running:侧栏一直呼吸、宠物角标
+    // 恒为 1(2026-12-17 用户报「一直是有一个任务在执行」)。且复位顺序影响下面的历史合并:
+    // 判断写在复位之前,卡住的会话连 job 历史都永远合不进来。
+    // Settle the handoff first — nothing ever flipped status back, so it stuck at 'running'
+    // forever. Order matters: the history-merge check below reads this status.
+    // 有活跃 run 时不抢(会把在跑的轮次标成空闲),无 run 才复位。
+    if (!this.aborts.has(conv.id) && conv.status === 'running') {
+      conv.status = 'ready';
+      conv.updatedAt = Date.now();
+    }
+    // 收尾 handoff turn(deep→Job 交接的未完 turn):结果已回贴,标记完成防死转圈。
+    // ⚠️ 必须收尾【全部】pending 的 handoff,不是一条:并发 deep job 下会话里可能同时挂着
+    // 多个 handoffPending turn,修前 `find` 只摘最近一条 → 第二个 job 回贴时把第一条重复
+    // 收尾、自己那条永远挂在 pending(2026-12-17 实测:2 个 handoff 全 job done 仍全卡)。
+    // Close EVERY pending handoff turn: with concurrent deep jobs a conversation can hold
+    // several, and `find` closed the same one twice while the other stayed pending forever.
+    for (const x of conv.turns) {
+      if (!x.handoffPending) continue;
+      x.done = true;
+      x.handoffPending = false;
+      store.saveTurn(convId, x);
+    }
     const turn = newTurn(`[后台 Job] ${opts.title}`);
     turn.answer = opts.answer;
     turn.done = true;

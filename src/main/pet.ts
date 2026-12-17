@@ -288,8 +288,11 @@ function tick(): void {
 
 /** AgentEvent → PetState 映射(纯函数,导出供测试)。
  *  token → thinking(正文流式);tool_start/tool → working;done → done;error → error。
+ *  ⚠️ done 带 handoff=true 时任务已交给后台 Job、引擎并未真结束,这里必须保持 working:
+ *  显示 done 会让用户以为收工了,而实际还在烧钱跑(2026-12-17)。
+ *  A handoff done means the work moved to a background job — stay 'working', never 'done'.
  *  Map an AgentEvent to a PetState (pure; exported for tests). */
-export function petStateFromEvent(ev: { type: string }): PetState {
+export function petStateFromEvent(ev: { type: string; handoff?: boolean }): PetState {
   switch (ev.type) {
     case 'token':
     case 'status':
@@ -298,7 +301,7 @@ export function petStateFromEvent(ev: { type: string }): PetState {
     case 'tool':
       return 'working';
     case 'done':
-      return 'done';
+      return ev.handoff === true ? 'working' : 'done';
     case 'error':
       return 'error';
     default:
@@ -368,7 +371,10 @@ export function petMetaFromConversations(
 }
 
 /** 会话表变化后的状态修正(纯函数,导出供测试):全部会话已停 + 当前挂着忙态 → idle。
- *  State correction from the conversation table: everything stopped while busy → idle. */
+ *  ⚠️ 这里只回 idle,不冒充完成:取消/孤儿 run 都走这条路,亮对勾会是假信号。
+ *  真正的完成反馈挂在 notifyDone(所有真实终态的唯一漏斗),见 main.ts。
+ *  State correction from the conversation table: everything stopped while busy → idle.
+ *  Completion feedback lives in notifyDone (the single real-terminal funnel) — never fake it here. */
 export function petStateAfterConvs(cur: PetState, running: number): PetState {
   if (running === 0 && (cur === 'thinking' || cur === 'working')) return 'idle';
   return cur;

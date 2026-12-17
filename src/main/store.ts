@@ -2929,6 +2929,34 @@ export function failOrphanJobs(reason: string): void {
     .run(reason, Date.now());
 }
 
+/** 启动自愈:收尾「job 已终态、turn 却还挂在 handoffPending」的孤儿交接轮。
+ *  handoff turn 的 done 靠 appendJobResult 补,但取消/崩溃/旧版本 bug 会让它永远挂着:
+ *  UI 上表现为该轮一直转圈(灰点永不转正),重启也带不走(handoffPending 是持久化字段)。
+ *  不做全表 json_extract:先按 jobs 表的 conv_id 收窄(有后台 job 的会话才可能有交接轮),
+ *  再只对这些会话 hydrate 逐轮判断。返回修掉的 turn 数。
+ *  Startup self-heal: close handoff turns whose job already reached a terminal state. */
+export function healOrphanHandoffs(): number {
+  const convIds = stmt(
+    "SELECT DISTINCT conv_id FROM jobs WHERE status IN ('done','failed','killed') LIMIT 500;",
+  ).all() as Array<{ conv_id: string }>;
+  const live = new Set(
+    (stmt("SELECT DISTINCT conv_id FROM jobs WHERE status IN ('running','queued','paused');").all() as Array<{ conv_id: string }>)
+      .map((r) => r.conv_id),
+  );
+  let healed = 0;
+  for (const { conv_id } of convIds) {
+    if (live.has(conv_id)) continue; // 还有 job 在跑 → 交接轮可能真的还没回贴,别抢
+    for (const t of loadTurns(conv_id)) {
+      if (!t.handoffPending) continue;
+      t.done = true;
+      t.handoffPending = false;
+      saveTurn(conv_id, t);
+      healed++;
+    }
+  }
+  return healed;
+}
+
 export function deleteJobsByConv(convId: string): void {
   stmt('DELETE FROM jobs WHERE conv_id = ?;').run(convId);
 }

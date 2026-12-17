@@ -22,7 +22,7 @@ import os from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startTurnFeedbackBackfill } from './turn-backfill';
-import { initStore, startHistorySlim, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi } from './store';
+import { initStore, startHistorySlim, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi, healOrphanHandoffs } from './store';
 import { startMemorySyncAuto } from './memory-sync';
 import { startMemorySleep } from './memory-sleep';
 // 只读命令判定(与 AgentLoop 的 codemode 引导共用一份,见 shell-readonly.ts)
@@ -358,9 +358,15 @@ const emitter: TaskManagerEmitter = {
     safeSend(dashboardWin, 'agent-event', { convId, ev });
     // 终态残响闸:cancel 是协作式 abort,状态翻 ready 后引擎残余 token/tool 还会推来,
     // 无条件喂宠物会把刚拉回的 idle 又翻回 thinking/working(2026-12-09 停止后宠物仍在转)。
-    // done/error 到达时状态仍是 running(终态由 TaskManager 在 run() 返回后才翻),不受影响。
-    // Terminal echo gate: only feed the pet while the conversation is actually running.
-    if (taskManager.get(convId)?.status === 'running') petOnAgentEvent(ev); // 桌面宠物表情跟随 Agent 状态 / pet expression follows agent state
+    // 但 done/error 必须无条件放行 —— 修前这里一刀切只放 running,而 applyAndPersist 是
+    // 「先 applyEvent(done 已把 status 翻成 ready)→ 再 emitEvent」,门禁读到的永远是 ready,
+    // done/error 100% 被吞 → 宠物永远等不到完成反馈,只能被 petOnConversations 静默拉回 idle
+    // (2026-12-17 用户报「任务执行完了机器人没有提示」)。残响闸只需拦过程性事件。
+    // Terminal echo gate: only process events may be gated. done/error must always pass —
+    // applyEvent already flipped status to 'ready' before emitEvent runs, so a running-only
+    // gate would swallow every completion and the pet could never show done.
+    const terminal = ev.type === 'done' || ev.type === 'error';
+    if (terminal || taskManager.get(convId)?.status === 'running') petOnAgentEvent(ev); // 桌面宠物表情跟随 Agent 状态 / pet expression follows agent state
     // P1: arena 渲染层从不监听 agent-event(arena.ts 零消费点),不發。
     // quick 开→show/关→destroy,无隐藏存活态:不可见即无人在看,跳过。
     if (quickWin && !quickWin.isDestroyed() && quickWin.isVisible() && !quickWin.isMinimized()) {
@@ -413,6 +419,11 @@ const emitter: TaskManagerEmitter = {
   // 30s 合并窗口:同一频道短时间多次完成只通知一次(防轰炸)。
   notifyDone(conv: Conversation, kind: 'done' | 'error', wasCancelled: boolean) {
     if (wasCancelled) return; // 用户主动取消不通知
+    // 宠物完成反馈:不依赖 notifyOnDone(那是系统通知开关),宠物是常驻状态面板,
+    // 「收工了」必须落地 —— 修前 done/error 被 running 门禁吞掉,导致任务跑完
+    // 宠物毫无反应(2026-12-17 用户报)。取消已被上面挡掉,这里只会是真实终态。
+    // Pet completion feedback is independent of the system-notification toggle.
+    if (kind === 'done' || kind === 'error') petOnAgentEvent({ type: kind });
     if (!getSettings().notifyOnDone) return;
     const win = dashboardWin;
     if (!win || win.isDestroyed()) return;
@@ -1498,6 +1509,12 @@ if (!gotLock) {
     );
     taskManager = new TaskManager(emitter);
     taskManager.load();
+    // 启动自愈:收尾「job 已终态、turn 仍挂 handoffPending」的孤儿交接轮(旧版本 bug /
+    // 崩溃 / 取消留下的),否则那轮在 UI 上永远转圈。放在 load 之后,不阻塞启动主流程。
+    try {
+      const healed = healOrphanHandoffs();
+      if (healed) console.log(`[pet/handoff] 自愈交接轮 ${healed} 个`);
+    } catch { /* 自愈 best-effort,失败不影响启动 */ }
     // 记忆睡眠期固化:空闲后台定时(默认启动 10 分钟后首跑,之后每 6 小时),有 turn 在跑就让路。
     startMemorySleep({
       busyProbe: () => taskManager.list().some((c) => c.status === 'running'),

@@ -61,11 +61,38 @@ test('petStateFromEvent: token/status→thinking, tool→working, done→done, e
   assert.equal(petStateFromEvent({ type: 'error' }), 'error'); // 曾被错映射成 done
 });
 
+// handoff(2026-12-17 实测):deep 任务交给后台 Job 时引擎发 done + handoff:true,
+// 但活还没干完(后台还在跑)。此时映射成 done 会让用户以为收工,实际还在烧钱。
+// A handoff done means work continues in the background — never show 'done'.
+test('petStateFromEvent: done + handoff=true → 保持 working(后台 Job 还在跑)', () => {
+  assert.equal(petStateFromEvent({ type: 'done', handoff: true }), 'working');
+  assert.equal(petStateFromEvent({ type: 'done', handoff: false }), 'done');
+});
+
 test('petStateFromEvent: 未知事件保持当前状态', () => {
   assert.equal(petStateFromEvent({ type: 'cost' }), 'idle');
   assert.equal(petStateFromEvent({ type: 'sessionStarted' }), 'idle');
 });
 
+// handoff 收尾契约(2026-12-17 实测):后台 Job 回贴必须
+//  ① 收尾【全部】pending 交接轮(并发 deep job 下会有多个;修前 find 只摘一条)
+//  ② 把 conv.status 复位 ready(修前从不复位 → 宠物角标恒为 1、侧栏一直呼吸)
+//  ③ 复位必须在历史合并判断之前(否则卡住的会话永远合并不进 job 历史)
+// Source-shape contract for the handoff settle path in appendJobResult.
+test('appendJobResult: 收尾全部 handoff + 复位 status + 复位先于历史合并', () => {
+  const tm = readFileSync(join(process.cwd(), 'src/main/TaskManager.ts'), 'utf8');
+  const start = tm.indexOf('appendJobResult(convId');
+  assert.ok(start > 0, '找不到 appendJobResult');
+  const body = tm.slice(start, start + 3000);
+  assert.ok(!/\.find\(\(x\) => x\.handoffPending\)/.test(body), '不得用 find 只摘一条 handoff');
+  assert.ok(/for \(const x of conv\.turns\)[\s\S]{0,200}handoffPending/.test(body), '应遍历全部 turn 收尾');
+  assert.ok(/!this\.aborts\.has\(conv\.id\) && conv\.status === 'running'/.test(body), '应复位 conv.status=ready');
+  // 顺序:status 复位必须出现在 directHistory 合并判断之前
+  const iStatus = body.indexOf("conv.status = 'ready'");
+  const iMerge = body.indexOf("conv.status !== 'running'");
+  assert.ok(iStatus > 0 && iMerge > 0, '两处都应存在');
+  assert.ok(iStatus < iMerge, 'status 复位必须先于历史合并判断');
+});
 // 桥的形状契约:主进程发对象 → 渲染层必须按对象读。
 // 2026-12-09 实测:主进程发 { on: false },渲染层当裸 boolean 用 → {} 恒 truthy →
 // 没有确认挂起也一直冒「待确认」,更早一版直接把对象塞进文案成了「[object Object]」。
