@@ -81,6 +81,16 @@ class WeComBridge {
   /** 最后一次收到**任何**入站帧的时间(看门狗判活用的唯一真值,不信 SDK 的 connected 标志)。 */
   // / Timestamp of the last inbound frame — the only trustworthy liveness signal.
   private lastInboundAt = Date.now();
+  /**
+   * 流式占位帧的未收尾标记流。
+   * handleSlashCommand 里的 skill 提示帧先于 processMessage 的占位帧账本建立,
+   * 用这个跨方法标记把它接上 —— 否则 isSkillInvocation 分支跳过发占位帧、
+   * placeholderSent 恒 false,finally 兜底不触发,「📦 已加载技能…⏳ 正在执行…」
+   * 气泡会永久悬挂。
+   * / Propagate "a placeholder was already emitted" across methods.
+   */
+  private pendingPlaceholder = new Set<string>();
+
   /** 连接看门狗定时器。 */
   // / Connection watchdog timer.
   private watchdogTimer: NodeJS.Timeout | null = null;
@@ -506,6 +516,9 @@ class WeComBridge {
             if (cfg.streamReply && this.ws) {
               try {
                 await this.ws!.replyStreamNonBlocking(frame, streamId, `📦 已加载技能: ${skillMatch[1]}\n⏳ 正在执行…`, false);
+                // 这个气泡已经发出去了,后续 processMessage 必须负责给它 finish=true。
+                // / Remember the open placeholder so the agent path finishes it.
+                this.pendingPlaceholder.add(streamId);
               } catch { /* ignore */ }
             }
             return false;
@@ -593,39 +606,84 @@ class WeComBridge {
       data: { userid, chatid, text: text.slice(0, 100), chattype: frame.body?.chattype },
     });
 
+    // ── 流式占位帧与收尾账本 ──
+    // 送出 `⏳ 正在思考…`(finish=false)就欠一个 finish=true 终态帧。
+    // 标志必须在发帧之前声明:所有出口(含 finally 兜底)都靠它判断该不该收尾。
+    // / Ledger for the streaming placeholder: emitting it creates a debt that
+    // every exit path must settle exactly once.
+    let placeholderSent = this.pendingPlaceholder.delete(streamId);
+    let finished = false;
+    const finish = async (c: string): Promise<void> => {
+      if (finished) return;
+      finished = true;
+      await this.replyFinal(replyFrame, streamId, c);
+      this.broadcast({ type: 'message_replied', data: { userid, chatid } });
+    };
+
     // 流式模式:先发"思考中"首帧(skill 调用已在 handleSlashCommand 发过提示,跳过)。
     // / Stream mode: send "thinking" first frame (skill invocations already showed a hint).
     const isSkillInvocation = text.startsWith('/') && loadSkillBody(text.match(/^\/([\w-]+)/)?.[1] ?? '') != null;
     if (cfg.streamReply && this.ws && !isSkillInvocation) {
       try {
         await this.ws.replyStreamNonBlocking(replyFrame, streamId, '⏳ 正在思考…', false);
+        placeholderSent = true; // 送出占位帧 = 欠一个 finish,后面所有出口都要还
       } catch (e) {
         wlog('stream first frame failed:', e);
       }
     }
 
-    // send() 内部 await engine.run(),返回时引擎处理完毕
-    // / send() awaits engine.run(); when it resolves the answer is ready
+    // 本轮 dispatch 前的轮次基线:收尾时只认「本轮新产出的 turn」。
+    // / Baseline turn count: only turns produced by THIS dispatch count as the answer.
+    const turnsBefore = this.taskManager.get(convId)?.turns.length ?? 0;
+
     try {
+      // send() 内部 await engine.run(),返回时引擎处理完毕
+      // / send() awaits engine.run(); when it resolves the answer is ready
       await this.taskManager.send(convId, text);
+
+      // ── 收尾:务必发出 finish=true 终态帧 ──
+      //
+      // 2026-12-18 用户报「任务做完后,正在思考那个要去掉,有时候会去不掉」。
+      // 根因:上面先发了 `⏳ 正在思考…`(finish=false),而收尾旧代码有三条
+      // 静默 return —— `!updated` / `!lastTurn` / 「error 和 answer 都为空」——
+      // 它们都不发任何 finish 帧,占位帧就永久悬挂在聊天里。最常见的触发是
+      // 「本轮被打断」:用户在企微又发一条消息(sendCore 走 running→cancel)、
+      // 或在桌面端点了停止,被取消的 turn 里 answer 与 error 都是空。
+      // / Every path must emit a finish frame; a placeholder left unfinished hangs forever.
+      let content = '';
+      try {
+        const updated = this.taskManager.get(convId);
+        const lastTurn = updated?.turns[updated.turns.length - 1];
+        // 只认本轮新增的 turn:旧代码只看「最后一条」,一旦本轮没 push turn
+        // (空 prompt / 提前 return),会把上一轮的答案重发一遍。
+        // / Guard against re-sending the previous turn's answer.
+        const produced = !!updated && updated.turns.length > turnsBefore && !!lastTurn;
+        if (produced) {
+          if (lastTurn.error) content = `❌ ${lastTurn.error}`;
+          else if (lastTurn.answer) content = lastTurn.answer;
+        }
+      } catch (e: any) {
+        wlog('collect answer failed:', e);
+      }
+
+      if (!content) {
+        // 被停止/被打断/未产出 → 仍要给占位帧一个明确的终态,而不是让它一直转。
+        // / Give the placeholder an explicit terminal state instead of leaving it spinning.
+        content = '⏹ 本轮已结束,但没有产出回复(任务被停止,或被新消息打断)。';
+      }
+      await finish(content);
     } catch (e: any) {
       wlog('Agent error:', e);
-      await this.replyFinal(replyFrame, streamId, `❌ 内部错误: ${e.message}`);
-      return;
+      await finish(`❌ 内部错误: ${e.message}`);
+    } finally {
+      // 兜底:任何未预料的抛错(上面 catch 之外)也不许让占位帧悬着。
+      // / Safety net: no exit path may leave the placeholder unfinished.
+      if (placeholderSent && !finished) {
+        try {
+          await finish('⏹ 本轮已异常结束,未产出回复。');
+        } catch { /* 连接已断,无处可发 */ }
+      }
     }
-
-    const updated = this.taskManager.get(convId);
-    if (!updated) return;
-    const lastTurn = updated.turns[updated.turns.length - 1];
-    if (!lastTurn) return;
-
-    if (lastTurn.error) {
-      await this.replyFinal(replyFrame, streamId, `❌ ${lastTurn.error}`);
-    } else if (lastTurn.answer) {
-      await this.replyFinal(replyFrame, streamId, lastTurn.answer);
-    }
-
-    this.broadcast({ type: 'message_replied', data: { userid, chatid } });
   }
 
   /** 将磁盘文件发送到最近活跃的企业微信会话(上传临时素材 + 主动推送媒体)。 */
@@ -761,8 +819,27 @@ class WeComBridge {
       }
     } catch (e: any) {
       wlog('reply failed:', e);
+      // 流式终帧失败时,**先重试终帧**再考虑另发一条:
+      // 旧代码直接回退成 ws.reply(...) 新消息 —— 内容确实到了,但那条流式气泡
+      // 仍停在「⏳ 正在思考…」上永不收尾(2026-12-18 用户报「去不掉」的成因之一)。
+      // 终帧是幂等的(finish=true 刷新同一 streamId),重试无副作用。
+      // / Retry the finish frame first: sending a separate message leaves the
+      // streaming bubble spinning forever.
+      if (cfg.streamReply) {
+        for (let i = 0; i < 2; i++) {
+          try {
+            await new Promise<void>((r) => setTimeout(r, 500 * (i + 1)));
+            if (!this.ws) break;
+            await this.ws.replyStreamNonBlocking(frame, streamId, clipped, true);
+            return;
+          } catch (e2: any) {
+            wlog(`finish frame retry ${i + 1} failed:`, e2?.message ?? e2);
+          }
+        }
+      }
       // 回退:纯文本 / Fallback: plain text
       try {
+        if (!this.ws) return;
         await this.ws.reply(frame, {
           msgtype: 'text',
           text: { content: clipped.slice(0, 2048) },

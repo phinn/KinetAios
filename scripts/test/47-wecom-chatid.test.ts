@@ -138,4 +138,65 @@ test('wecom.ts: 发送前应自愈重连,而不是直接报「未连接」让用
     '不得保留「直接报未连接」的旧写法(用户被迫重启)');
 });
 
+// ── 流式占位帧必须收尾(2026-12-18 用户报「任务做完后,正在思考那个要去掉,有时候去不掉」)──
+//
+// 根因:先发 `⏳ 正在思考…`(finish=false)占位,收尾旧代码有三条静默 return
+// (`!updated` / `!lastTurn` / 「error 与 answer 都为空」),都不发 finish=true,
+// 占位气泡永久停在「正在思考」。最常见触发=本轮被打断:用户再发一条(走 cancel)
+// 或在桌面端点停止,被取消的 turn 里 answer/error 皆空。
+// 另两条隐藏路径:①skill 提示帧先于占位账本建立,isSkillInvocation 跳过发占位帧
+// → placeholderSent 恒 false → finally 不兜底;②replyFinal 流式终帧失败后回退成
+// 另发一条消息,原气泡仍悬着。
+
+test('wecom.ts: processMessage 必须有 finally 兜底收尾(finish 状态机)', () => {
+  const src = readFileSync(join(process.cwd(), 'src/main/wecom.ts'), 'utf8');
+  const at = src.indexOf('private async processMessage(');
+  assert.ok(at > 0, '找不到 processMessage');
+  const body = src.slice(at, at + 5200);
+  assert.ok(body.includes('const finish ='), '必须有幂等的 finish 收尾函数');
+  assert.ok(body.includes('finished = true'), 'finish 必须置位防重复收尾');
+  assert.ok(body.includes('} finally {'), '必须有 finally 兜底:任何出口都不许留悬挂占位帧');
+  assert.ok(body.includes('placeholderSent && !finished'), 'finally 需按「已发占位帧且未收尾」判定');
+});
+
+test('wecom.ts: 占位帧发出即记账(skill 路径也要接上)', () => {
+  const src = readFileSync(join(process.cwd(), 'src/main/wecom.ts'), 'utf8');
+  // ① 正常占位帧
+  const at = src.indexOf("'⏳ 正在思考…'");
+  assert.ok(at > 0, '找不到思考占位帧');
+  assert.ok(src.slice(at, at + 200).includes('placeholderSent = true'),
+    '发出占位帧后必须置 placeholderSent');
+  // ② skill 提示帧(跨方法)。注意:必须锚定到实际发帧的模板串,
+  // 不能用「已加载技能」——注释里也出现过该词(indexOf 会命中注释,假通过)。
+  const skillAt = src.indexOf('`📦 已加载技能');
+  assert.ok(skillAt > 0, '找不到 skill 提示帧');
+  assert.ok(src.slice(skillAt, skillAt + 800).includes('pendingPlaceholder.add(streamId)'),
+    'skill 提示帧必须登记到 pendingPlaceholder,否则后续无人收尾');
+  assert.ok(src.includes('this.pendingPlaceholder.delete(streamId)'),
+    'processMessage 必须接管该标记');
+});
+
+test('wecom.ts: 收尾不得保留「error/answer 都空就静默 return」', () => {
+  const src = readFileSync(join(process.cwd(), 'src/main/wecom.ts'), 'utf8');
+  const at = src.indexOf('private async processMessage(');
+  const body = src.slice(at, at + 5200);
+  // 旧写法: if (!lastTurn) return;  /  只在 error 或 answer 成立时才 replyFinal
+  assert.ok(!/if \(!lastTurn\) return;/.test(body), '不得在无 turn 时静默 return');
+  assert.ok(body.includes('本轮已结束,但没有产出回复'),
+    '未产出时必须给占位帧明确终态,而不是让它一直转');
+  // 必须只认本轮新增 turn,防止把上一轮答案重发
+  assert.ok(body.includes('turnsBefore'), '必须用本轮轮次基线判定新 turn');
+});
+
+test('wecom.ts: 流式终帧失败须先重试终帧,不得直接另发消息', () => {
+  const src = readFileSync(join(process.cwd(), 'src/main/wecom.ts'), 'utf8');
+  const at = src.indexOf('private async replyFinal(');
+  assert.ok(at > 0, '找不到 replyFinal');
+  const body = src.slice(at, at + 1800);
+  const iRetry = body.indexOf('finish frame retry');
+  const iFallback = body.indexOf("msgtype: 'text'");
+  assert.ok(iRetry > 0, '缺少流式终帧重试(否则原气泡永远停在正在思考)');
+  assert.ok(iFallback < 0 || iRetry < iFallback, '必须先重试终帧,再考虑另发消息兜底');
+});
+
 run();
