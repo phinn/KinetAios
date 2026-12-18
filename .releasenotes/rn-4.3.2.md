@@ -54,3 +54,4 @@ Part of the Kinet family — 22 apps, all live: https://phinn.github.io/kinetapp
 Kinet 家族成员 —— 22 个应用,全部在架: https://phinn.github.io/kinetapp/index.html
 
 **Full Changelog**: https://github.com/phinn/KinetAios/compare/v4.3.1...v4.3.2
+
