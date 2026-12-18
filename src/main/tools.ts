@@ -3251,7 +3251,12 @@ const wecomSendFile: Tool = {
     try {
       const { getWeComBridge } = await import('./wecom');
       const bridge = getWeComBridge();
-      const res = await bridge.sendFileToActiveChat(p);
+      // 按会话精确投递(ctx.convId),不用「最近活跃」——后者是全局单值,
+      // 多用户/多群并发时会把文件发错人(2026-12-18 串台根因)。
+      // / Target by conv id; the global "last active" key cross-talks under concurrency.
+      const res = ctx.convId
+        ? await bridge.sendFileToConv(ctx.convId, p)
+        : await bridge.sendFileToActiveChat(p);
       if (res.ok) {
         return `✅ 已发送文件到企业微信会话: ${path.basename(p)} (${(stat.size / 1024).toFixed(1)} KB)`;
       }
