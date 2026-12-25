@@ -8,6 +8,7 @@ import * as store from './store';
 import { getSettings, snapshot } from './settings';
 import { drainApprovalWaits } from './approval-timing';
 import { runPromptHooks } from './hooks';
+import { shouldSuggestTitle, suggestTitleFor, MAX_TITLE_ATTEMPTS } from './title-suggest';
 import { exportTurnOtlp } from './otlp';
 import { t } from '../shared/i18n';
 import { currentProvider, embed, GLMError, supervisorComplete } from './glm';
@@ -72,6 +73,8 @@ export class TaskManager {
   private aborts = new Map<string, AbortController>();
   // P1-3:SessionStart hook 每会话只跑一次(记录已跑过的 convId)
   private hookStarted = new Set<string>();
+  // P1-4:自动标题建议已尝试次数(同会话 ≤2 次;手动 rename 后记为上限永不再试)
+  private titleAttempts = new Map<string, number>();
   // Goal loop 取消标志:cancel() 设置后,runGoalLoop 的下一轮检查时退出。
   private goalLoopStopped = new Set<string>();
   // Goal loop 存活标志:从 runGoalLoop 进入到退出全程置位(含监工评估窗口)。
@@ -392,6 +395,7 @@ export class TaskManager {
     delete this.lastEngine[id]; // P1: 清理引擎记录,防止 key 无限累积
     this.goalLoopStopped.delete(id); // P1: 清理 goal loop 停止标记
     this.hookStarted.delete(id);
+    this.titleAttempts.delete(id);
     this.extractionLocks.delete(id); // P1: 清理 extraction lock,防止残留 resolved Promise 堆积
     clearSteer(id); // P1: 清理打断缓冲,防 Map 无限累积
     clearQueuedInputs(id); // P1-2: 排队输入一并清
@@ -430,8 +434,51 @@ export class TaskManager {
     const conv = this.convs.get(id);
     if (!conv) return;
     conv.customTitle = title.trim() || null;
+    conv.suggestedTitle = null;
+    // P1-4:用户手动命名后永不再建议;清空标题(恢复默认截断)则允许重新建议
+    if (conv.customTitle) this.titleAttempts.set(id, MAX_TITLE_ATTEMPTS);
+    else this.titleAttempts.delete(id);
     store.updateConversationMeta(conv);
     this.emit.emitConversation(conv);
+  }
+
+  // P1-4:采纳/忽略自动标题建议
+  acceptSuggestedTitle(id: string): boolean {
+    const conv = this.convs.get(id);
+    if (!conv || !conv.suggestedTitle) return false;
+    conv.customTitle = conv.suggestedTitle;
+    conv.suggestedTitle = null;
+    this.titleAttempts.set(id, MAX_TITLE_ATTEMPTS);
+    store.updateConversationMeta(conv);
+    this.emit.emitConversation(conv);
+    return true;
+  }
+
+  dismissSuggestedTitle(id: string): boolean {
+    const conv = this.convs.get(id);
+    if (!conv || !conv.suggestedTitle) return false;
+    conv.suggestedTitle = null;
+    store.updateConversationMeta(conv);
+    this.emit.emitConversation(conv);
+    return true;
+  }
+
+  /** P1-4:后台生成标题建议(不阻塞、不抛错;不直接改 customTitle) */
+  private maybeSuggestTitle(conv: Conversation): void {
+    try {
+      const attempts = this.titleAttempts.get(conv.id) ?? 0;
+      if (conv.suggestedTitle || !shouldSuggestTitle(conv, attempts)) return;
+      this.titleAttempts.set(conv.id, attempts + 1);
+      const src = { customTitle: conv.customTitle, firstPrompt: conv.firstPrompt, turns: conv.turns.map((t) => ({ prompt: t.prompt, answer: t.answer })) };
+      void suggestTitleFor(src).then((title) => {
+        if (!title) return;
+        const cur = this.convs.get(conv.id);
+        if (!cur || cur.customTitle || cur.suggestedTitle) return;
+        cur.suggestedTitle = title;
+        store.updateConversationMeta(cur);
+        this.emit.emitConversation(cur);
+      }).catch(() => { /* 失败静默 */ });
+    } catch { /* ignore */ }
   }
 
   /** 置顶/取消置顶(2026-10-30):内存改 + 单列落库 + 广播。 */
@@ -1288,6 +1335,8 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
         conv.ctxTokens = estTokenCount(conv.directHistory);
       }
       this.emit.notifyDone(conv, ev.type === 'done' ? 'done' : 'error', signal.aborted);
+      // P1-4:首轮/每 6 轮 done 后后台生成标题建议(失败静默,不阻塞)
+      if (ev.type === 'done' && !signal.aborted) this.maybeSuggestTitle(conv);
       // P0 隐式反馈的硬信号:引擎报错 / 用户点停止 = 用户没拿到结果,这轮就是否定。
       // 与下一轮话术信号(gradeLastTurn)互不排斥,同 turn 取更负的 rating、tags 合并。
       {

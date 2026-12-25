@@ -14,6 +14,9 @@ const api: KinetAPI = {
   cancel: (id) => ipcRenderer.invoke('cancel', id),
   interrupt: (id, text) => ipcRenderer.invoke('interrupt', id, text),
   dequeueInput: (id, queuedId) => ipcRenderer.invoke('dequeue-input', id, queuedId),
+  // P1-4:自动标题建议
+  acceptSuggestedTitle: (id) => ipcRenderer.invoke('accept-suggested-title', id),
+  dismissSuggestedTitle: (id) => ipcRenderer.invoke('dismiss-suggested-title', id),
   // P1-3:生命周期 hooks
   getUserHooksRaw: () => ipcRenderer.invoke('hooks-get-user'),
   saveUserHooksRaw: (raw) => ipcRenderer.invoke('hooks-save-user', raw),

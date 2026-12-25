@@ -63,6 +63,9 @@ export function register(): void {
     jobManager().submitDispatch(opts));
   ipcMain.handle('clear-conversation', (_e, id: string) => deps.taskManager().clearConversation(id));
   ipcMain.handle('rename', (_e, id: string, title: string) => deps.taskManager().rename(id, title));
+  // P1-4:采纳/忽略自动标题建议
+  ipcMain.handle('accept-suggested-title', (_e, id: string) => deps.taskManager().acceptSuggestedTitle(String(id ?? '')));
+  ipcMain.handle('dismiss-suggested-title', (_e, id: string) => deps.taskManager().dismissSuggestedTitle(String(id ?? '')));
   ipcMain.handle('set-pinned', (_e, id: string, pinned: boolean) => deps.taskManager().setPinned(id, !!pinned));
   ipcMain.handle('set-cwd', (_e, id: string, cwd: string) => deps.taskManager().setCwd(id, cwd));
   ipcMain.handle('set-engine', (_e, id: string, engine: EngineKind) => {

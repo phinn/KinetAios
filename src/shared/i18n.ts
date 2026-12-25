@@ -667,6 +667,9 @@ const ZH_CN: Dict = {
   'sb.bucketToggle': '点击折叠/展开该时间组',
   'conv.unpin': '取消置顶',
   'conv.rename': '改名',
+  'title.suggest': '✨ 采用建议:{title}',
+  'title.dismiss': '忽略标题建议',
+  'title.suggestHint': 'AI 根据对话生成的标题建议,点击采纳;不会自动覆盖你的命名',
   'conv.delete': '删除',
   'conv.ctx': '上下文检查器',
 
@@ -2259,6 +2262,9 @@ const EN: Dict = {
   'sb.bucketToggle': 'Click to collapse/expand this group',
   'conv.unpin': 'Unpin',
   'conv.rename': 'Rename',
+  'title.suggest': '✨ Use suggestion: {title}',
+  'title.dismiss': 'Dismiss title suggestion',
+  'title.suggestHint': 'AI-generated title suggestion from this conversation. Click to adopt — your own names are never overwritten.',
   'conv.delete': 'Delete',
   'conv.ctx': 'Context inspector',
 
@@ -3845,6 +3851,9 @@ const ZH_TW: Dict = {
   'sb.bucketToggle': '點擊摺疊/展開該時間組',
   'conv.unpin': '取消置頂',
   'conv.rename': '改名',
+  'title.suggest': '✨ 採用建議:{title}',
+  'title.dismiss': '忽略標題建議',
+  'title.suggestHint': 'AI 根據對話生成的標題建議,點擊採用;不會自動覆蓋你的命名',
   'conv.delete': '刪除',
   'conv.ctx': '上下文檢查器',
 
@@ -5455,6 +5464,9 @@ const JA: Dict = {
   'sb.bucketToggle': 'クリックで折りたたみ/展開',
   'conv.unpin': 'ピン解除',
   'conv.rename': '名前変更',
+  'title.suggest': '✨ 提案を採用:{title}',
+  'title.dismiss': 'タイトル提案を無視',
+  'title.suggestHint': '会話から AI が生成したタイトル提案。クリックで採用。手動の名前は上書きされません。',
   'conv.delete': '削除',
   'conv.ctx': 'コンテキストインスペクター',
 

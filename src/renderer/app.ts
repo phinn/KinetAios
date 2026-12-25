@@ -3159,6 +3159,20 @@ function renderHead(conv: Conversation | undefined) {
   const cls = dotState(conv, selectedId ?? undefined);
   dot.className = `dot ${cls}`;
   title.textContent = conv.customTitle || conv.firstPrompt?.slice(0, 60) || conv.turns[0]?.prompt?.slice(0, 60) || tr('head.newConv');
+  // P1-4:自动标题建议 chip(采纳/忽略;不直接覆盖标题)
+  if (conv.suggestedTitle && !conv.customTitle) {
+    const chip = document.createElement('button');
+    chip.className = 'title-suggest';
+    chip.textContent = tr('title.suggest', { title: conv.suggestedTitle });
+    chip.title = tr('title.suggestHint');
+    chip.onclick = (e) => { e.stopPropagation(); void api.acceptSuggestedTitle(conv.id).then(() => renderHead(conv)); };
+    const no = document.createElement('button');
+    no.className = 'title-suggest-x';
+    no.textContent = '✕';
+    no.title = tr('title.dismiss');
+    no.onclick = (e) => { e.stopPropagation(); void api.dismissSuggestedTitle(conv.id).then(() => renderHead(conv)); };
+    title.append(chip, no);
+  }
   if (document.activeElement !== cwd) cwd.value = conv.cwd;
   // 配置档下拉:Direct 家族引擎(direct + directV2)+ 有配置档时显示
   const profileSel = document.getElementById('profile-select') as HTMLSelectElement | null;

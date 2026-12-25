@@ -1114,6 +1114,8 @@ export type Conversation = {
   pinned?: boolean; // 置顶:侧栏排序时置顶组恒在最新组之前;持久化到 conversations.pinned
   pinnedAt?: number; // 置顶时间:置顶组内部按此倒序(后置顶的在上)
   customTitle: string | null;
+  /** P1-4:后台自动生成的标题建议(不直接改 customTitle;用户采纳后才落为标题) */
+  suggestedTitle?: string | null;
   directHistory: ChatMsg[]; // Direct-only OpenAI-format, persisted for cross-turn + restart context
   engineSessionId: string | null; // claude/codex session id → --resume next turn (persisted)
   turns: Turn[];
@@ -1254,6 +1256,9 @@ export interface KinetAPI {
   interrupt(id: string, text: string): Promise<boolean>;
   /** P1-2:撤回排队输入(queuedId 省略 = 最早一条);返回剩余队列 */
   dequeueInput(id: string, queuedId?: string): Promise<Array<{ id: string; text: string; at: number }>>;
+  /** P1-4:采纳/忽略自动标题建议 */
+  acceptSuggestedTitle(id: string): Promise<boolean>;
+  dismissSuggestedTitle(id: string): Promise<boolean>;
   /** P1-3:生命周期 hooks 管理 */
   getUserHooksRaw(): Promise<string>;
   saveUserHooksRaw(raw: string): Promise<{ ok: boolean; count?: number; error?: string }>;

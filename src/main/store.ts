@@ -218,6 +218,7 @@ export function initStore(): void {
     ['sub_agent_model', 'TEXT'],  // 子 agent 模型(空 = 跟随主模型),每会话独立保存
     ['wecom_key', 'TEXT'],        // 企微会话来源 key(userid),用于按用户复用会话
     ['feishu_key', 'TEXT'],       // 飞书会话来源 key(open_id),用于按用户复用会话
+    ['suggested_title', 'TEXT'],  // P1-4:后台自动生成的标题建议(未采纳前不改 custom_title)
   ] as const) {
     assertDdlIdent(col, 'column'); assertDdlIdent(def, 'type');
     if (!hasColumn('conversations', col)) db.exec(`ALTER TABLE conversations ADD COLUMN ${col} ${def};`);
@@ -585,14 +586,15 @@ type ConvRow = {
   pinned_at: number | null;
   /** 首轮 prompt(前 500 字符),侧栏标题兜底用;由 saveTurn/importTurnsLine 维护。 */
   first_prompt: string | null;
+  suggested_title: string | null;
 };
 
 export function saveConversation(c: Conversation): void {
   db.prepare(
-    `INSERT INTO conversations(id, engine, cwd, created_at, custom_title, engine_session_id, model, branch_info, pipeline_id, goal, profile_id, high_fidelity, context_mode, persona_enabled, loop_ralph, updated_at, sub_agent_model, wecom_key, feishu_key, cross_project_memory, pinned, pinned_at)
-     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    `INSERT INTO conversations(id, engine, cwd, created_at, custom_title, engine_session_id, model, branch_info, pipeline_id, goal, profile_id, high_fidelity, context_mode, persona_enabled, loop_ralph, updated_at, sub_agent_model, wecom_key, feishu_key, cross_project_memory, pinned, pinned_at, suggested_title)
+     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET engine=excluded.engine, cwd=excluded.cwd,
-       custom_title=excluded.custom_title, engine_session_id=excluded.engine_session_id, model=excluded.model,
+       custom_title=excluded.custom_title, suggested_title=excluded.suggested_title, engine_session_id=excluded.engine_session_id, model=excluded.model,
        branch_info=excluded.branch_info, pipeline_id=excluded.pipeline_id, goal=excluded.goal, profile_id=excluded.profile_id,
        high_fidelity=excluded.high_fidelity, context_mode=excluded.context_mode, persona_enabled=excluded.persona_enabled,
        updated_at=excluded.updated_at, sub_agent_model=excluded.sub_agent_model, wecom_key=excluded.wecom_key, feishu_key=excluded.feishu_key,
@@ -613,11 +615,12 @@ export function saveConversation(c: Conversation): void {
     c.feishuKey ?? null,
     c.crossProjectMemory === true ? 1 : 0,
     c.pinned === true ? 1 : 0,
-    c.pinnedAt ?? null);
+    c.pinnedAt ?? null,
+    c.suggestedTitle ?? null);
 }
 
 export function updateConversationMeta(c: Conversation): void {
-  db.prepare('UPDATE conversations SET custom_title=? WHERE id=?;').run(c.customTitle, c.id);
+  db.prepare('UPDATE conversations SET custom_title=?, suggested_title=? WHERE id=?;').run(c.customTitle, c.suggestedTitle ?? null, c.id);
 }
 
 /** 置顶状态单列更新(2026-10-30):轻量只写 pinned/pinned_at 两列,不整行重写,避免覆盖并发中的其它字段。 */
@@ -1364,7 +1367,7 @@ export function loadConvTurns(convId: string): Turn[] {
 export function loadConversations(): Conversation[] {
   const rows = db
     .prepare(
-      'SELECT id, engine, cwd, created_at, custom_title, direct_history, engine_session_id, model, branch_info, pipeline_id, goal, profile_id, high_fidelity, context_mode, persona_enabled, loop_ralph, updated_at, sub_agent_model, wecom_key, feishu_key, first_prompt FROM conversations ORDER BY created_at DESC;',
+      'SELECT id, engine, cwd, created_at, custom_title, suggested_title, direct_history, engine_session_id, model, branch_info, pipeline_id, goal, profile_id, high_fidelity, context_mode, persona_enabled, loop_ralph, updated_at, sub_agent_model, wecom_key, feishu_key, first_prompt FROM conversations ORDER BY created_at DESC;',
     )
     .all() as ConvRow[];
   // turns 元数据一次 SQL 聚合(计数/成本/token),不逐频道拉全文 —— 103MB 级 turns 只取标量。
@@ -1438,6 +1441,7 @@ export function loadConversations(): Conversation[] {
       feishuKey: r.feishu_key ?? null,
       pinned: r.pinned === 1,
       pinnedAt: r.pinned_at ?? undefined,
+      suggestedTitle: r.suggested_title ?? null,
     };
     return conv;
   });

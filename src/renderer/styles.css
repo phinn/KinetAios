@@ -7429,3 +7429,9 @@ html.anim-paused #sidebar {
 .arena-diff-files summary { cursor: pointer; }
 .arena-diff-files ul { margin: 4px 0 0; padding-left: 18px; max-height: 120px; overflow-y: auto; }
 .arena-col-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+/* P1-4:自动标题建议 chip(聊天头部标题旁,点击采纳/忽略) */
+.title-suggest { margin-left: 8px; font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; vertical-align: middle; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title-suggest:hover { background: var(--accent); color: #fff; }
+.title-suggest-x { margin-left: 4px; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text-faint); cursor: pointer; vertical-align: middle; }
+.title-suggest-x:hover { color: var(--text); border-color: var(--text-dim); }
