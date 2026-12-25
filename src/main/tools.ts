@@ -9,6 +9,8 @@ import { grepToolOutput } from './tool-spill';
 import { waitFor, formatWaitResult, inferWaitKind, WAIT_KINDS, type WaitKind, type WaitSpec } from './wait-for';
 import { formatPathMiss } from './did-you-mean';
 import { getRole, roleCatalogText } from './agent-roles';
+import { resolvePlaybook, planTeamAssembly, playbookCatalogText, type TeamBudget } from './team-playbooks';
+import { registerTeamMeta, closeTeamMeta } from './team-meta';
 import crypto from 'node:crypto';
 
 // 原子写:同目录 tmp 文件 + rename 替换。直接 writeFileSync 覆盖在写一半崩溃/断电时会留下
@@ -2786,7 +2788,101 @@ const teamClose: Tool = {
     if (!teamId) return '缺少 team_id';
     const n = store.deleteTeam(teamId);
     closeBoard(teamId); // 黑板随团队关闭清理(P1-6:防注册表泄漏)
+    closeTeamMeta(teamId); // 团队元数据同步清理
     return `已关闭 team ${teamId}(删除 ${n} 个 member,黑板已清)`;
+  },
+};
+
+// ── assemble_team:一键组队(团队进化 2)──
+// 用户提一个要求 → 按领域匹配团队模板 → 实例化 team(成员绑定角色库角色)+ 生成分阶段计划 + 验收标准。
+// 返回的 team_id/stages 可直接交给 workflow_run / workflow_job 执行(与它们的参数结构完全一致)。
+const assembleTeam: Tool = {
+  name: 'assemble_team',
+  description:
+    '按领域一键组建 agent 团队(团队进化 2)。给定总体目标 goal,按团队模板实例化团队:成员绑定角色库角色(自动套用专业提示词/交付物/工具包),\n' +
+    '并生成分阶段工作流计划(stages)与验收标准。返回 team_id + stages,随后用 workflow_run(team_id, title, stages) 同步执行或 workflow_job 后台执行。\n\n' +
+    '**什么时候用**:任务需要多人分工协作时优先用本工具,而不是 spawn_team 随手拼成员。\n' +
+    '- 写代码/改架构/修 bug/加功能/接口/登录 → domain: "dev"\n' +
+    '- 新品上市/推广/竞品/定位/文案/视觉/渠道/落地页 → domain: "marketing"\n' +
+    '- 行业/技术/可行性/调研报告 → domain: "research"\n' +
+    '- 文章/长文/白皮书/视频脚本 → domain: "content"\n' +
+    '省略 domain 时按 goal 关键词自动匹配模板。\n\n' +
+    `可用模板:\n${playbookCatalogText()}`,
+  parameters: {
+    type: 'object',
+    properties: {
+      goal: { type: 'string', description: '团队要完成的总体目标(用户原话 + 关键约束,越具体越准)' },
+      domain: { type: 'string', enum: ['dev', 'marketing', 'research', 'content'], description: '领域;省略则按 goal 关键词自动匹配模板' },
+      template: { type: 'string', description: '显式指定模板 id(dev/marketing/research/content),优先于 domain' },
+      title: { type: 'string', description: '可选工作流名;省略则按「模板: 目标摘要」自动生成' },
+      budget: {
+        type: 'object',
+        description: '可选团队预算覆盖:maxMembers(默认 6)/ maxStages(默认 5)/ maxUsd(默认 3,0 = 不设限)',
+        properties: {
+          maxMembers: { type: 'number', description: '团队最多成员数(模板成员超出按模板顺序截断)' },
+          maxStages: { type: 'number', description: '最多阶段数(超出截断)' },
+          maxUsd: { type: 'number', description: '团队级成本上限 USD(0 = 不设限)' },
+        },
+      },
+    },
+    required: ['goal'],
+  },
+  async run(args, ctx) {
+    if (!ctx.convId) return '该上下文不支持 assemble_team(无 convId)';
+    const goal = String(args.goal ?? '').trim();
+    if (!goal) return '缺少 goal';
+    const pb = resolvePlaybook({
+      goal,
+      domain: args.domain ? String(args.domain) : undefined,
+      template: args.template ? String(args.template) : undefined,
+    });
+    if (!pb) {
+      return `没有匹配的团队模板(domain/template 未命中且 goal 未匹配到关键词)。\n可选模板:\n${playbookCatalogText()}\n请指定 domain 或 template 后重试;或改用 spawn_team 自定义成员。`;
+    }
+    const plan = planTeamAssembly(pb, goal, {
+      budget: (args.budget as Partial<TeamBudget> | undefined) ?? null,
+      roleTitleOf: (id) => getRole(id, ctx.cwd)?.name ?? null,
+    });
+    if (!plan.stages.length) return '模板在给定预算下没有可执行阶段(maxMembers/maxStages 过小),请放宽预算后重试';
+    const title = String(args.title ?? '').trim() || plan.title;
+    const teamId = `conv:${ctx.convId}:team:${Date.now().toString(36)}`;
+    const now = Date.now() / 1000;
+    for (const m of plan.members) {
+      store.upsertTeamMember({
+        team_id: teamId,
+        member_id: m.name,
+        name: m.name,
+        role: m.role,
+        history: '[]',
+        last_message: null,
+        last_result: null,
+        status: 'idle',
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    ensureBoard(teamId);
+    registerTeamMeta({
+      teamId,
+      convId: ctx.convId,
+      template: plan.playbookId,
+      domain: plan.domain,
+      goal,
+      title,
+      acceptance: plan.acceptance,
+      budget: plan.budget,
+    });
+    return JSON.stringify({
+      team_id: teamId,
+      template: plan.playbookId,
+      domain: plan.domain,
+      title,
+      members: plan.members,
+      stages: plan.stages,
+      acceptance: plan.acceptance,
+      budget: plan.budget,
+      next: `用 workflow_run({ team_id: "${teamId}", title: "${title}", stages }) 同步执行,或 workflow_job(...) 提交后台任务`,
+    });
   },
 };
 
@@ -4450,7 +4546,7 @@ export function builtinTools(): Tool[] {
     : '';
   const dispatchWithRoles: Tool = roleNote ? { ...dispatchAgent, description: dispatchAgent.description + roleNote } : dispatchAgent;
   const teamWithRoles: Tool = roleNote ? { ...spawnTeam, description: spawnTeam.description + roleNote } : spawnTeam;
-  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchWithRoles, teamWithRoles, teamBroadcast, teamSend, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
+  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchWithRoles, teamWithRoles, assembleTeam, teamBroadcast, teamSend, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
 }
 
 // 内置工具 + 用户插件(<userData>/plugins/*)贡献的工具。

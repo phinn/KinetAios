@@ -41,7 +41,7 @@ export const TOOL_GROUP_LABELS: Record<ToolGroup, string> = {
 export function toolGroupOf(name: string): ToolGroup {
   const n = String(name ?? '');
   if (/^(browser_|mouse_|keyboard_|ax_|screenshot|verify_visual)/.test(n)) return 'computer';
-  if (/^(team_|spawn_team|dispatch_agent|workflow_|remote_agent|job_|job_result)/.test(n)) return 'agents';
+  if (/^(team_|spawn_team|assemble_team|dispatch_agent|workflow_|remote_agent|job_|job_result)/.test(n)) return 'agents';
   if (/^(memory_|remember_|recall_|lesson_manage)/.test(n)) return 'memory';
   if (/^(wecom_|feishu_)/.test(n)) return 'im';
   if (/^(video_gen)/.test(n)) return 'media';

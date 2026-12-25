@@ -34,6 +34,7 @@ import { codemodeTool, codemodePromptSection } from './codemode';
 import { getSettings, snapshot } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 import { rolePromptAddon } from './agent-roles';
+import { teamPlaybookSection } from './team-playbooks';
 import { resolveModelCaps } from './model-caps';
 import { withExecRoute, withPlanRoute } from './model-router';
 import { pullSteer, steerMessage } from './steer';
@@ -450,6 +451,8 @@ export class DirectV2Engine implements Engine {
     const skillSection = skillBlock ? `\n\n# 当前 Skill 指令(用户通过 / 调用,请遵循)\n${skillBlock}` : '';
     // 自动加载 Skills:目录进 system(执行阶段可见;executor 走 runAgentLoop 全工具集,可直接调 load_skill)。
     const skillCatalog = skillCatalogSection(conv.cwd);
+    // 团队进化 2:团队路由规则(何时用 assemble_team / 选哪个模板)。静态文本,跨轮稳定,不影响 prompt 缓存。
+    const teamSection = teamPlaybookSection();
     const rulesSection = loadProjectRules(conv.cwd);    // 技能目录只拼进 executor 用的 systemPrompt。planner(run() 开头的规划轮,replan 同理)
     // 用的是 systemPrompt + PLANNER_PROMPT,但其工具集是 readOnlyTools()(不含 load_skill)
     // —— 目录里"必须先调用 load_skill"会让 planner 去调一个不存在的工具,得到
@@ -469,6 +472,7 @@ export class DirectV2Engine implements Engine {
       sourceHintSection(conv) +
       goalSection +
       skillSection + skillCatalog +
+      teamSection +
       rulesSection +
       (rulesBlock ?? '') +
       (contextBlock ?? '') +
@@ -523,9 +527,9 @@ export class DirectV2Engine implements Engine {
     const plannerMessages = await runAgentLoop({
       provider: planProvider,
       tools: plannerTools,
-      // plannerSystem = 去掉技能目录的 systemPrompt:目录教模型调 load_skill,
+      // plannerSystem = 去掉技能目录与团队路由的 systemPrompt:它们教模型调 load_skill / assemble_team,
       // 但 planner 工具集只有只读集 —— 承诺不存在的工具会吃"未知工具"报错。
-      systemPrompt: systemPrompt.replace(skillCatalog, '') + '\n\n' + PLANNER_PROMPT,
+      systemPrompt: systemPrompt.replace(skillCatalog, '').replace(teamSection, '') + '\n\n' + PLANNER_PROMPT,
       memoryBlock,
       snapshot: planSnap,
       userInput,
