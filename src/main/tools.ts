@@ -1129,6 +1129,7 @@ const writeFile: Tool = {
       } else {
         atomicWrite(p, content);
       }
+      invalidateFileSnapshot(ctx.cwd); // P2-2: 写盘后失效文件快照(下次 glob/grep 看到新文件)
       // 自验证三闸并行:类型/静态检查 + 受影响测试 + UI 自动视觉(各自不适用时静默返回空)。
       const [diag, tests, visual] = await Promise.all([
         diagnoseAfterEdit({ cwd: ctx.cwd, file: p }),
@@ -1869,41 +1870,8 @@ const recallMemory: Tool = {
 
 // MARK: grep / glob / edit_file —— 代码导航与精确编辑
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'release', 'build', '.next', 'target', '.cache', '__pycache__', 'venv', '.venv']);
-
-// 递归列出文件(限深度 + 跳过依赖/构建目录),返回绝对路径。
-async function walkFiles(root: string, limit: number): Promise<string[]> {
-  // 2026-11-06 修复:原 DFS 遇 limit 即停,根目录散文件会把配额吃完、还没进子目录 →
-  // 大仓库下 glob 假性「无匹配」(实测本仓 500 上限被根级散文件耗尽,src/ 全部漏掉)。
-  // 改为:目录优先全量遍历(BFS 队列),收满 limit 时只在「文件」层面截断,目录层永不截断。
-  const out: string[] = [];
-  const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
-  while (queue.length > 0 && out.length < limit) {
-    const { dir, depth } = queue.shift()!;
-    if (depth > 8) continue;
-    let ents: fs.Dirent[];
-    try {
-      ents = await fs.promises.readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    // 先收本层文件,子目录排到队尾 —— 保证浅层目录的文件先于深层目录被收集
-    const subdirs: string[] = [];
-    for (const ent of ents) {
-      if (ent.name === '.DS_Store' || ent.name === 'Thumbs.db') continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (!SKIP_DIRS.has(ent.name)) subdirs.push(full);
-      } else if (ent.isFile()) {
-        if (out.length < limit) out.push(full);
-      }
-    }
-    if (out.length < limit) {
-      for (const d of subdirs) queue.push({ dir: d, depth: depth + 1 });
-    }
-  }
-  return out;
-}
+// P2-2: walkFiles 已移入 file-snapshot.ts(per-cwd 文件快照 + 模糊匹配 + 最近修改优先),这里只复用。
+import { getFileSnapshot, globFiles, invalidateFileSnapshot } from './file-snapshot';
 
 // glob → regex 逻辑已提取到 shared/glob.ts,两处(tools.ts + watcher.ts)共用一份。
 import { globToRegex } from '../shared/glob';
@@ -1929,7 +1897,7 @@ const grep: Tool = {
       return `非法正则: ${pattern}`;
     }
     const filter = args.glob ? globToRegex(String(args.glob)) : null;
-    const files = await walkFiles(ctx.cwd, 2000);
+    const files = await getFileSnapshot(ctx.cwd, { limit: 2000 }); // P2-2: 复用 per-cwd 文件快照(不再每次全量重扫)
     const candidates: GrepHit[] = [];
     let capped = false;
     for (const f of files) {
@@ -2005,11 +1973,17 @@ const glob: Tool = {
   },
   async run(args, ctx) {
     const pat = String(args.pattern ?? '');
-    const re = globToRegex(pat);
-    const files = await walkFiles(ctx.cwd, 8000);
-    const matched = files.map((f) => path.relative(ctx.cwd, f)).filter((rel) => re.test(rel)).slice(0, 200);
-    if (!matched.length) return `无匹配「${pat}」`;
-    return matched.join('\n');
+    // P2-2: 走 per-cwd 文件快照 → 精确 glob → 无通配符且无命中时模糊匹配兜底;
+    // 匹配超 200 条时按相关度 + 最近修改优先排序后截断(旧实现按 BFS 顺序硬截)。
+    const res = await globFiles(ctx.cwd, pat);
+    if (!res.matched.length) return `无匹配「${pat}」`;
+    if (res.fuzzy) {
+      return `未精确匹配「${pat}」,按模糊搜索给出最相近的 ${res.matched.length} 个(相关度/最近修改优先):\n${res.matched.join('\n')}`;
+    }
+    if (res.truncated) {
+      return `共 ${res.total} 个匹配(按相关性与最近修改排序,显示前 ${res.matched.length} 个):\n${res.matched.join('\n')}`;
+    }
+    return res.matched.join('\n');
   },
 };
 
@@ -2144,6 +2118,7 @@ const editFile: Tool = {
       if (!encodedFuzzy) return '该文件是 UTF-16 编码,字符串级编辑会破坏它,请用支持编码的编辑器处理。';
       try {
         atomicWriteRaw(p, encodedFuzzy);
+        invalidateFileSnapshot(ctx.cwd); // P2-2: 写盘后失效文件快照
         const [diag, tests, visual] = await Promise.all([
           diagnoseAfterEdit({ cwd: ctx.cwd, file: p }),
           testAfterEdit({ cwd: ctx.cwd, file: p }),
@@ -2170,6 +2145,7 @@ const editFile: Tool = {
     if (!encoded) return '该文件是 UTF-16 编码,字符串级编辑会破坏它,请用支持编码的编辑器处理。';
     try {
       atomicWriteRaw(p, encoded);
+      invalidateFileSnapshot(ctx.cwd); // P2-2: 写盘后失效文件快照
       // 诊断/测试/视觉三闸:错误随结果回灌 —— 早一轮发现就少一轮返工。
       const [diag, tests, visual] = await Promise.all([
         diagnoseAfterEdit({ cwd: ctx.cwd, file: p }),

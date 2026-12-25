@@ -35,6 +35,8 @@ const SKIP_DIRS = ['node_modules', '.git', 'dist', 'release', 'build', '.next', 
 
 // glob → regex 逻辑已提取到 shared/glob.ts,与 tools.ts 共用一份。
 import { globToRegex } from '../shared/glob';
+// P2-2: 文件变更 → 失效 per-cwd 文件快照(下次 glob/grep 重建,避免 TTL 内看到旧列表)
+import { invalidateFileSnapshot } from './file-snapshot';
 
 function loadConfig(cwd: string): WatchConfig | null {
   const p = path.join(cwd, '.kinet-watch.json');
@@ -65,6 +67,7 @@ export function startWatcher(cwd: string): boolean {
   const entry: WatcherEntry = { fw, config, timers: new Map(), _mtime: configMtime };
   fw.on('change', (eventType: string, filename: string | null) => {
     if (!filename) return;
+    invalidateFileSnapshot(cwd);
     // 跳 node_modules 等(虽然 recursive 也会上报,这里兜底过滤)。
     const parts = filename.split(/[\\/]/);
     if (parts.some((p) => SKIP_DIRS.includes(p))) return;
