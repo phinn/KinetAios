@@ -1,6 +1,9 @@
 // 扫描 Claude Code / Codex 的 skills + commands + agents(含已装 plugin 的内容)。
 // 每项是 frontmatter(name/description)+ body 的 .md。slash 菜单列出,Direct 引擎注入 body。
 // ponytail: 不真正起 subagent(那要独立 AgentLoop + 独立上下文);agent 的 body 当指令注入,和 skill/command 同处理。
+// OPT-15 技能发现边界:扫描不再无上限读盘/囤正文 ——
+//   ① 单文件 >256KB 不读(parse 只读头部 32KB,正文 load 时按需读) ② 每个根最多 400 个条目
+//   ③ skill-dir 的符号链接必须仍落在根内(越界跳过) ④ 超限数量/样例记进 skillScanReport() 可查。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +12,38 @@ import type { SkillInfo, SkillType } from '../shared/types';
 import { pluginSlashCommands, loadPluginCommandBody } from './plugins';
 import { parseRequires, checkRequirements, formatMissing } from './skill-requires';
 
-type Skill = SkillInfo & { body: string; dir: string; file: string };
+type Skill = SkillInfo & { dir: string; file: string };
+
+// ── OPT-15 发现边界常量(导出供测试/设置页提示复用)──
+/** 单个技能文件大小上限:超过则跳过(正文要注入 prompt,256KB ≈ 70K token 已经远超任何合理技能) */
+export const MAX_SKILL_FILE_BYTES = 256 * 1024;
+/** 扫描时每个文件只读头部这么多字节解析 frontmatter(不把整篇正文读进内存) */
+export const MAX_SKILL_HEAD_BYTES = 32 * 1024;
+/** 每个扫描根最多采纳多少条目(防止一个被污染的目录/大量生成物把扫描拖死) */
+export const MAX_SKILLS_PER_ROOT = 400;
+
+export interface SkillScanReport {
+  at: number;
+  roots: number;
+  /** 实际解析(尝试入库)的条目数 */
+  scanned: number;
+  /** 单文件超过 MAX_SKILL_FILE_BYTES 而跳过 */
+  skippedTooLarge: number;
+  /** 某个根超过 MAX_SKILLS_PER_ROOT 而丢弃 */
+  skippedTooMany: number;
+  /** skill-dir 的符号链接指向根外(越界)而跳过 */
+  skippedSymlinkEscape: number;
+  /** 读不了的(权限/非常规文件) */
+  skippedUnreadable: number;
+  /** 前若干条跳过样例(reason: path),方便排查 */
+  examples: string[];
+}
+let lastScanReport: SkillScanReport | null = null;
+
+/** 最近一次扫描的边界报告(未扫描过 = null)。 */
+export function skillScanReport(): SkillScanReport | null {
+  return lastScanReport ? { ...lastScanReport, examples: [...lastScanReport.examples] } : null;
+}
 
 // ── Skill 分类推断 ──
 // 根据 name + description 关键词匹配,自动给 skill 打分类标签。
@@ -126,6 +160,48 @@ function parseSkill(content: string, fallbackName: string): { name: string; desc
   return { name: clean(line('name')) || fallbackName, description: clean(line('description')), requires: parseRequires(fm), body };
 }
 
+type HeadResult = { ok: true; head: string } | { ok: false; reason: 'too_large' | 'unreadable' };
+
+/** OPT-15: 扫描期只 stat + 读头部(≤32KB)解析 frontmatter;超 256KB 直接拒读。 */
+function readSkillHead(file: string): HeadResult {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { ok: false, reason: 'unreadable' };
+    if (st.size > MAX_SKILL_FILE_BYTES) return { ok: false, reason: 'too_large' };
+    const n = Math.min(st.size, MAX_SKILL_HEAD_BYTES);
+    if (n <= 0) return { ok: true, head: '' };
+    let fd: number | null = null;
+    try {
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.allocUnsafe(n);
+      const got = fs.readSync(fd, buf, 0, n, 0);
+      return { ok: true, head: buf.subarray(0, got).toString('utf8') };
+    } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+    }
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+}
+
+type TextResult = { ok: true; text: string } | { ok: false; reason: 'too_large' | 'unreadable' };
+
+/** OPT-15: 取正文时按需读全文,仍受 MAX_SKILL_FILE_BYTES 约束(防止扫描后文件被写大)。 */
+function readSkillText(file: string): TextResult {
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return { ok: false, reason: 'unreadable' };
+    if (st.size > MAX_SKILL_FILE_BYTES) return { ok: false, reason: 'too_large' };
+    return { ok: true, text: fs.readFileSync(file, 'utf8') };
+  } catch {
+    return { ok: false, reason: 'unreadable' };
+  }
+}
+
+function safeRealpath(p: string): string | null {
+  try { return fs.realpathSync(p); } catch { return null; }
+}
+
 let cache: Map<string, Skill> | null = null;
 // 失效哨兵:记录上次扫描时各根目录的 mtime。技能是 agent 用 write_file/shell 动态创建的
 // (用户也可能在 Claude Code 里建),进程级"扫一次永不重扫"会导致新建技能要重启 app 才可见
@@ -187,41 +263,86 @@ function demotedSlugs(): Map<string, string[]> {
 
 function scan(): Map<string, Skill> {
   const map = new Map<string, Skill>();
-  const add = (name: string, description: string, source: 'claude' | 'codex' | 'kinetaios' | 'builtin', type: SkillType, body: string, dir: string, file: string, requires: string[] = []): void => {
+  const report: SkillScanReport = {
+    at: Date.now(), roots: 0, scanned: 0,
+    skippedTooLarge: 0, skippedTooMany: 0, skippedSymlinkEscape: 0, skippedUnreadable: 0,
+    examples: [],
+  };
+  const note = (reason: string, p: string): void => {
+    if (report.examples.length < 12) report.examples.push(`${reason}: ${p}`);
+  };
+  const add = (name: string, description: string, source: 'claude' | 'codex' | 'kinetaios' | 'builtin', type: SkillType, dir: string, file: string, requires: string[] = []): void => {
     const key = (name || '').toLowerCase();
     if (!key || map.has(key)) return; // 同名先到先得:用户级 > plugin
-    map.set(key, { name, description, source, type, body, dir, file, requires, category: inferCategory(name, description) });
+    // OPT-15: 正文不再常驻缓存(loadSkillBody 按需从 file 读),缓存只留元数据 + 路径
+    map.set(key, { name, description, source, type, dir, file, requires, category: inferCategory(name, description) });
   };
   for (const { dir, source, type, mode } of [...roots(), ...pluginRoots()]) {
+    report.roots++;
     let ents: fs.Dirent[];
     try {
       ents = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       continue; // 目录不存在 → 跳过
     }
+    // 稳定顺序(同名先到先得/上限截断都跨平台确定);目录项排序后再按候选类型截断
+    ents.sort((a, b) => a.name.localeCompare(b.name));
+    const rootReal = mode === 'skill-dir' ? safeRealpath(dir) : null;
+    let taken = 0;
+    let capped = false;
     if (mode === 'file') {
       for (const ent of ents) {
         if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
-        try {
-          const parsed = parseSkill(fs.readFileSync(path.join(dir, ent.name), 'utf8'), ent.name.replace(/\.md$/, ''));
-          add(parsed.name, parsed.description, source, type, parsed.body, dir, path.join(dir, ent.name), parsed.requires);
-        } catch {
-          /* 跳过读不了的 */
+        if (taken >= MAX_SKILLS_PER_ROOT) {
+          report.skippedTooMany++;
+          if (!capped) { capped = true; note('too_many', dir); }
+          continue;
         }
+        taken++;
+        report.scanned++;
+        const file = path.join(dir, ent.name);
+        const got = readSkillHead(file);
+        if (!got.ok) {
+          if (got.reason === 'too_large') { report.skippedTooLarge++; note('too_large', file); }
+          else report.skippedUnreadable++;
+          continue;
+        }
+        const parsed = parseSkill(got.head, ent.name.replace(/\.md$/, ''));
+        add(parsed.name, parsed.description, source, type, dir, file, parsed.requires);
       }
     } else {
       for (const ent of ents) {
         if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
-        const skillDir = path.join(dir, ent.name);
-        try {
-          const parsed = parseSkill(fs.readFileSync(path.join(skillDir, 'SKILL.md'), 'utf8'), ent.name);
-          add(parsed.name, parsed.description, source, type, parsed.body, skillDir, path.join(skillDir, 'SKILL.md'), parsed.requires);
-        } catch {
-          /* 非 skill 目录(无 SKILL.md)→ 跳过 */
+        if (taken >= MAX_SKILLS_PER_ROOT) {
+          report.skippedTooMany++;
+          if (!capped) { capped = true; note('too_many', dir); }
+          continue;
         }
+        taken++;
+        report.scanned++;
+        const skillDir = path.join(dir, ent.name);
+        // OPT-15: 符号链接必须仍指向根本身或根内(防止 ~/.kinetaios/skills/evil → /etc 之类越界)
+        if (ent.isSymbolicLink()) {
+          const real = safeRealpath(skillDir);
+          if (!rootReal || !real || !(real === rootReal || real.startsWith(rootReal + path.sep))) {
+            report.skippedSymlinkEscape++;
+            note('symlink_escape', skillDir);
+            continue;
+          }
+        }
+        const file = path.join(skillDir, 'SKILL.md');
+        const got = readSkillHead(file);
+        if (!got.ok) {
+          if (got.reason === 'too_large') { report.skippedTooLarge++; note('too_large', file); }
+          // 非 skill 目录(无 SKILL.md)/读不了 → 静默跳过,不计入不可读(绝大多数普通子目录都走这里)
+          continue;
+        }
+        const parsed = parseSkill(got.head, ent.name);
+        add(parsed.name, parsed.description, source, type, skillDir, file, parsed.requires);
       }
     }
   }
+  lastScanReport = report;
   // 蒸馏溯源降级(2026-11-18):来源轮次被用户否决过(返工/报错/中止)→ 这个技能是从一次
   // 失败的执行里提炼出来的,步骤大概率带着当时的错误假设。处置是「降级」而不是删除:
   // 仍可用(用户显式 /name 或模型指名加载都还能拿到),但排到列表尾部、不进目录文本推荐、
@@ -398,7 +519,7 @@ export function listSkills(): SkillInfo[] {
     category: s.category ?? inferCategory(s.name, s.description),
   }));
   const builtin: SkillInfo[] = [...ensure().values()].map(
-    ({ body: _body, dir: _dir, ...info }) => info,
+    ({ dir: _dir, file: _file, ...info }) => info,
   );
   // 降级技能排尾部:仍在列表里(用户/模型显式点得到),但不占前排。
   return [...builtin, ...pluginCmds].sort(
@@ -459,6 +580,14 @@ export function skillRequirementIssues(now = Date.now()): SkillRequirementIssue[
 export function loadSkillBody(name: string): string | null {
   const s = ensure().get(name.toLowerCase());
   if (s) {
+    // OPT-15: 正文按需从磁盘读(扫描缓存不再囤全文);仍受 256KB 上限约束
+    const got = readSkillText(s.file);
+    if (!got.ok) {
+      if (got.reason === 'too_large') {
+        return `# ⚠ 此 Skill 正文超过上限(${Math.round(MAX_SKILL_FILE_BYTES / 1024)}KB),已跳过加载\n文件过大(可能不是技能而是数据文件):${s.file}\n请精简 SKILL.md 后再用。`;
+      }
+      return null; // 文件被删/读不了 → 按不存在处理(回退到 "没有该 skill" 的提示)
+    }
     const head = `# 此 Skill 的目录(脚本 / 资源请用绝对路径引用, 例如执行其下的 scripts/xxx):\n${s.dir}\n\n`;
     // 降级警示:技能本身还在(可能对),但它出自一次被否决的执行 —— 模型拿到正文时
     // 必须知道这一层不可靠,否则会照抄当时的错误结论。
@@ -471,7 +600,7 @@ export function loadSkillBody(name: string): string | null {
     const depWarn = dep && !dep.ok
       ? `# ⚠ 技能依赖未就绪\n${dep.missing.map((m) => `- ${m.raw} → ${m.hint}`).join('\n')}\n先按提示安装;若环境不允许安装,改用不依赖它的做法,并在交付时说明原因。\n\n`
       : '';
-    return warn + depWarn + head + s.body;
+    return warn + depWarn + head + got.text;
   }
   // v2: 再查插件贡献的 slash 命令。
   const pluginCmd = safeLoadPluginCommandBody(name);
@@ -499,11 +628,10 @@ function safeLoadPluginCommandBody(name: string): { body: string; dir: string } 
 export function readSkillSource(name: string): { source: SkillInfo['source']; type: SkillType; dir: string; file: string; content: string } | null {
   const s = ensure().get(name.toLowerCase());
   if (s) {
-    try {
-      return { source: s.source, type: s.type, dir: s.dir, file: s.file, content: fs.readFileSync(s.file, 'utf8') };
-    } catch {
-      return null;
-    }
+    // OPT-15: 同样受大小上限约束(设置页编辑超大文件不整篇读入内存)
+    const got = readSkillText(s.file);
+    if (!got.ok) return null;
+    return { source: s.source, type: s.type, dir: s.dir, file: s.file, content: got.text };
   }
   // 插件贡献的 slash 命令:plugins.ts 只给 body,拼上 frontmatter 还原成可编辑全文。
   // Plugin-contributed slash command: only body is cached — rebuild full text with frontmatter.
