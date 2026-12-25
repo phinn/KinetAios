@@ -293,6 +293,15 @@ const api: KinetAPI = {
     ipcRenderer.removeAllListeners('guardian-auto');
     ipcRenderer.on('guardian-auto', (_e: IpcRendererEvent, n) => cb(n));
   },
+  // P2-4: 完全访问二次确认被拒 / 授权到期自动回落
+  onFullAccessBlocked: (cb) => {
+    ipcRenderer.removeAllListeners('full-access-blocked');
+    ipcRenderer.on('full-access-blocked', (_e: IpcRendererEvent, info) => cb(info));
+  },
+  onFullAccessExpired: (cb) => {
+    ipcRenderer.removeAllListeners('full-access-expired');
+    ipcRenderer.on('full-access-expired', (_e: IpcRendererEvent, info) => cb(info));
+  },
   getGuardianStats: () => ipcRenderer.invoke('guardian-stats'),
   getModelCaps: (model?: string) => ipcRenderer.invoke('model-caps', model),
   onAskRequest: (cb) => {

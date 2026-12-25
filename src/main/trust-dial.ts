@@ -72,6 +72,12 @@ const SHELL_DESTRUCTIVE = [
   />\s*\/dev\/(?:sd|disk)/i,
 ];
 
+/** 是否命中 shell 破坏性命令特征(rm -rf / git push / mkfs / sudo / 写设备节点 …)。P2-4 完全访问守卫复用。 */
+export function isDestructiveShellCommand(command: string): boolean {
+  const cmd = String(command ?? '');
+  return !!cmd && SHELL_DESTRUCTIVE.some((re) => re.test(cmd));
+}
+
 // 明确读取型命令:只有全部片段都像读操作,才允许降到 read。
 const SHELL_READONLY = /^(?:\s*(?:cd\s+\S+\s*&&\s*)?)(?:git\s+(?:status|log|diff|show|branch|remote|rev-parse|describe)|ls|ll|cat|head|tail|wc|grep|rg|find|pwd|echo|which|type|node\s+(?:-v|--version)|npm\s+(?:ls|list|run\s+typecheck)|npx\s+tsc\s+--noEmit|python3?\s+--version|uname|whoami|date)\b/;
 

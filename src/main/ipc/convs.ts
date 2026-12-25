@@ -113,8 +113,15 @@ export function register(): void {
   ipcMain.handle('hooks-project-status', (_e, cwd: string) => require('../hooks').projectHooksStatus(String(cwd ?? '')));
   ipcMain.handle('hooks-trust-project', (_e, cwd: string) => require('../hooks').trustProjectHooks(String(cwd ?? '')));
   ipcMain.handle('hooks-untrust-project', (_e, cwd: string) => { require('../hooks').untrustProjectHooks(String(cwd ?? '')); return true; });
-  ipcMain.handle('save-settings', (_e, s: AppSettings) => {
+  ipcMain.handle('save-settings', async (_e, s: AppSettings) => {
     const old = getSettings();
+    // P2-4: 完全访问守卫 —— 切到 approval='never' / sandbox='fullAccess' 需二次确认(系统生物识别优先,
+    // 不可用时回退强制确认弹窗);拒绝 → 该档位保留旧值(其余字段照常保存);通过 → 授权到期自动回落。
+    const guard = require('../full-access-guard') as typeof import('../full-access-guard');
+    const guarded = await guard.guardSettingsSave(old, s, {
+      confirm: (reason) => guard.requestPrivilegeConfirm(reason),
+    });
+    s = guarded.settings;
     // Goal 监工参数归一化:防负数/NaN/非数组从渲染层漏进来(main 侧白名单式兜底)。
     const norm = (v: unknown, d: number): number => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : d);
     s.goalSupervisorEnabled = Boolean(s.goalSupervisorEnabled);
@@ -126,6 +133,14 @@ export function register(): void {
     s.goalFailover5hEnabled = Boolean(s.goalFailover5hEnabled);
     s.goalFailover5hPct = Math.min(100, Math.max(50, Math.floor(norm(s.goalFailover5hPct, 100))));
     saveSettings(s);
+    if (guarded.blocked.length) {
+      const names = guarded.blocked.map((x) => (x === 'approval' ? '审批策略' : '沙箱')).join(' / ');
+      deps.safeSend(deps.dashboardWin(), 'full-access-blocked', {
+        settings: s,
+        scopes: guarded.blocked,
+        message: `${names}切换为完全访问需二次确认,已保留原设置`,
+      });
+    }
     deps.rebuildTrayMenu(); // 语言切换后托盘菜单跟随
     // 桌面宠物:设置页改 petEnabled 立即生效 / Apply pet on/off change immediately.
     if (old.petEnabled !== s.petEnabled) applyPetSetting();

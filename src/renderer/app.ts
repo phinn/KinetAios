@@ -699,6 +699,21 @@ function applyI18nDOM(): void {
   api.onConfirmRequest((req) => showConfirm(req));
   // Guardian 半自动放行了一条命令 → 轻提示(让用户知道哪条被模型审过并放行)
   api.onGuardianNotice?.((n) => uxToast.info(tr('guardian.autoToast', { cmd: n.cmd.slice(0, 60), confidence: Math.round((n.confidence || 0) * 100) })));
+  // P2-4: 完全访问二次确认被拒 / 授权到期自动回落 → 同步档位控件 + toast
+  const onFullAccessGuard = (info: { settings?: AppSettings; message?: string }) => {
+    if (info?.settings) {
+      lastSettingsSnapshot = info.settings;
+      approvalCurrent = info.settings.approval;
+      syncApprovalPill();
+      const ap = document.getElementById('s-approval') as HTMLSelectElement | null;
+      if (ap) ap.value = info.settings.approval;
+      const sb = document.getElementById('s-sandbox') as HTMLSelectElement | null;
+      if (sb) sb.value = info.settings.sandbox;
+    }
+    uxToast.warn(info?.message || tr('fullAccess.expired'));
+  };
+  api.onFullAccessBlocked?.((info) => onFullAccessGuard(info));
+  api.onFullAccessExpired?.((info) => onFullAccessGuard(info));
   api.onAskRequest((req) => showAskCard(req));
   // main 侧超时(10min)/中止解脱:同步关卡,防卡片残留锁焦点+提交空打。
   // 只关卡不回执(resolver 已被 main 删);id 匹配防误关新弹的卡。

@@ -44,6 +44,7 @@ import { reviewGuardian, shouldAutoApprove, agreeOf } from './guardian';
 import { recordApprovalWait } from './approval-timing';
 import { flushSpooledOtlp } from './otlp';
 import { classifyShellCommand, decideTrust, decideApproval, findToolStat, type ActionProfile } from './trust-dial';
+import { requiresForcedConfirm, revertFullAccess, setFullAccessExpireHandler, setPrivilegeFallbackConfirm } from './full-access-guard';
 import { prefixMatches, checkApprovedPrefix, addApprovedPrefix } from './agent-policy';
 import { recordGuardianReview } from './store';
 import { setPrivacyConfirm } from './privacy-gate';
@@ -202,19 +203,22 @@ function shellTrustStat(): ReturnType<typeof findToolStat> {
 async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const s = getSettings();
   const raw = (meta?.rawCmd ?? cmd).trim();
-  // 自动放行:仅 approval=never。
+  // P2-4: 完全访问守卫的强制确认(forcePrompt)与高危命令(rm -rf / git push / mkfs 等)——
+  // 即使 approval=never / sandbox=fullAccess,以下所有自动放行快捷路径全部绕过,必须人工弹窗确认。
+  const forced = requiresForcedConfirm(raw || cmd, meta);
+  // 自动放行:仅 approval=never(高危命令/强制确认除外)。
   // P0-4:沙箱档位与审批策略解耦 —— sandbox=fullAccess 只代表 shell 不套沙箱,不再自动免确认
   // (否则「完全访问」会同时绕过内核沙箱与人工审批两道闸)。
   // / Auto-approve: approval=never only. Sandbox tier is decoupled from approval since P0-4.
-  if (s.approval === 'never') return Promise.resolve(true);
+  if (s.approval === 'never' && !forced) return Promise.resolve(true);
   // 以下快捷放行只适用于普通 shell 调用;source='sandbox' 是「脱离沙箱重跑」请求,必须人工确认。
   const shellSource = !meta?.source || meta.source === 'shell';
-  // 只读白名单:即使 approval=always 也放行(工具事件里仍会显示完整命令,只是不弹窗)。
-  if (shellSource && isReadOnlyCommand(raw)) return Promise.resolve(true);
+  // 只读白名单:即使 approval=always 也放行(工具事件里仍会显示完整命令,只是不弹窗)。forced 时不允许。
+  if (!forced && shellSource && isReadOnlyCommand(raw)) return Promise.resolve(true);
   // 前缀白名单(P0-2):本会话允许 / 总是允许(用户级) / 策略文件 match:'prefix' 的 allow 规则 → 直接放行。
-  // 余下部分含命令分隔符/替换的不算命中(见 agent-policy.prefixMatches)。
+  // 余下部分含命令分隔符/替换的不算命中(见 agent-policy.prefixMatches)。forced 时不允许。
   const convKey = meta?.convId || '__global__';
-  if (shellSource) {
+  if (!forced && shellSource) {
     const sess = sessionPrefixes.get(convKey);
     if (sess && [...sess].some((p) => prefixMatches(raw, p))) return Promise.resolve(true);
     if (checkApprovedPrefix(raw, meta?.cwd ?? '')) return Promise.resolve(true);
@@ -226,7 +230,9 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     : { tool: 'shell', ...classifyShellCommand(raw) };
   const stat = shellTrustStat();
   const verdict = decideTrust(action, stat);
-  const ap = decideApproval({ mode: s.approval, action, verdict, ruleAction: meta?.ruleAction ?? 'none', stat });
+  const ap = forced
+    ? { ask: true, why: meta?.forcePrompt ? '完全访问二次确认(P2-4)' : '高危命令强制确认(P2-4,即使全放行也需人工确认)' }
+    : decideApproval({ mode: s.approval, action, verdict, ruleAction: meta?.ruleAction ?? 'none', stat });
   if (!ap.ask) return Promise.resolve(true);
   const id = `c${process.pid}_${confirmSeq++}`;
   const confirmT0 = Date.now(); // P1-1:审批等待计时(等多久)
@@ -241,7 +247,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     : null;
   // 前缀白名单建议:只对可回滚的写(构建/测试/依赖/git 本地操作/脚本)给按钮;
   // 不可逆/系统级命令不给前缀(不能把 `rm` 或 `curl` 变成「总是允许」)。
-  const prefix = action.action === 'reversible_write' ? suggestCommandPrefix(raw) : '';
+  const prefix = !forced && action.action === 'reversible_write' ? suggestCommandPrefix(raw) : ''; // 强制确认不提供白名单快捷项
   // ── Guardian 审查(P0-1)──
   // shadow:与人工弹窗并行,只记录「Guardian 会怎么判 × 人实际怎么选」,绝不改变结果、不拖慢弹窗;
   // semiAuto:先问 Guardian(最多 6s),低风险 + 高置信 approve 才自动放行一次;其余落回人工,
@@ -262,7 +268,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
       policyAction: meta?.ruleAction ?? 'none',
       actionClass: action.action,
     });
-    if (auto.ok && pre.decision) {
+    if (!forced && auto.ok && pre.decision) {
       recordGuardianReview({
         convId: meta?.convId ?? null, cmd: raw, cwd: meta?.cwd, mode: 'semiAuto',
         verdict: pre.decision.verdict, risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason,
@@ -1749,6 +1755,16 @@ if (!gotLock) {
     startCronScheduler();
     createIpcDeps();
     registerIpcModules();
+    // P2-4: 完全访问守卫 —— 生物识别不可用时回退到强制确认弹窗(复用 confirm 桥,forcePrompt 绕过一切自动放行);
+    // 授权到期 → 自动回落到开启前的安全档位并通知渲染层同步控件。
+    setPrivilegeFallbackConfirm((reason) => confirm(reason, { source: 'other', forcePrompt: true }));
+    setFullAccessExpireHandler(() => {
+      const cur = getSettings();
+      const r = revertFullAccess(cur);
+      if (!r.changed) return;
+      saveSettings(r.settings);
+      safeSend(dashboardWin, 'full-access-expired', { settings: r.settings, scopes: r.scopes });
+    });
     // P1-1:启动时续传上次失败落盘的 OTLP spool(仅开启导出时)
     if (getSettings().otlp?.enabled) { void flushSpooledOtlp().catch(() => {}); }
     // 从 settings 加载 MCP 配置:禁用列表 → 自有 server → 外部扫描开关,再连所有 server。

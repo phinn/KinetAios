@@ -48,6 +48,8 @@ export interface ConfirmMeta {
   convId?: string;
   /** 原始命令文本(display 文本可能带「⚠️ 策略要求确认…」前缀;前缀匹配/信任分类/Guardian 都用原始命令) */
   rawCmd?: string;
+  /** P2-4: 强制弹窗确认(绕过 approval=never / 只读白名单 / 前缀白名单 / Guardian 自动放行;完全访问守卫二次确认用) */
+  forcePrompt?: boolean;
 }
 // 用户在确认弹窗里的选择粒度:一次 / 本会话不再问(整会话) / 本会话允许该命令前缀 / 总是允许该前缀。
 // 'timeout' 仅用于 Guardian 记录(弹窗 5 分钟无响应自动拒绝),不会从 renderer 传来。
@@ -1603,6 +1605,10 @@ export interface KinetAPI {
   }) => void): void;
   /** Guardian 半自动放行通知(主进程自动放行了一条命令时推给 renderer 做 toast)。 */
   onGuardianNotice(cb: (n: GuardianNotice) => void): void;
+  /** P2-4: 切 never/fullAccess 的二次确认被拒 → 主进程已保留旧档位(renderer 重置控件 + toast)。 */
+  onFullAccessBlocked(cb: (info: { settings: AppSettings; scopes: string[]; message: string }) => void): void;
+  /** P2-4: 完全访问授权到期 → 已自动回落到安全档位(renderer 同步控件 + toast)。 */
+  onFullAccessExpired(cb: (info: { settings: AppSettings; scopes: string[] }) => void): void;
   /** Guardian 审查统计(设置页 Guardian 区块)。 */
   getGuardianStats(): Promise<GuardianStatsInfo>;
   /** 模型能力卡(P0-3):不传 model = 当前全局默认模型;返回解析结果与目录表。 */
