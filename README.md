@@ -28,6 +28,8 @@ A **local-first AI agent dashboard** for **Windows 11 and macOS — both first-c
 - 🔀 **Seven engines, one window** — Direct V1–V5 (in-house ReAct line) + Claude Code + Codex; switch per session, hand off context via Pipeline
 - 🧠 **Long-term memory on local SQLite** — auto-extracted facts shared across all engines, survives restarts
 - 🔒 **Local-first, no account** — your API key is the only credential; nothing goes through a relay
+
+> 📖 **Companion book**: [*Building an Agent Engine — The parts nobody documents*](https://www.amazon.com/dp/B0HWRVJ87T?utm_source=kinetaios_readme&utm_medium=book_block&utm_campaign=book) — the engineering behind this engine: tool-calling loops, context economics, trust gates, abort handling, measurement. 30 chapters, 38,000 words, from the real TypeScript codebase, not a tutorial. **[Read Chapter 1 free →](https://phinn.github.io/book/chapter1.html?utm_source=kinetaios_readme&utm_medium=trial_link&utm_campaign=book)**
 - 🛠 **30+ built-in tools + MCP client/server + plugins** — shell, files, web, screenshots, computer use out of the box
 - ⌨️ **Global-hotkey quick panel** — Spotlight for AI agents, summon from anywhere
 - 📊 **Benchmarked on a real 400k-row business task** — in-house engine **9.2** vs Claude Code **7.0** ([full report](documents/excel-cross-analysis-engines.html))
