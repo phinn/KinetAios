@@ -7418,3 +7418,14 @@ html.anim-paused #sidebar {
 /* 减少透明度开关的按下态(侧栏「更多 → 外观」) */
 .sb-more-item[aria-pressed="true"] { color: var(--accent); }
 .sb-more-item[aria-pressed="true"] .sb-mi-label::after { content: ' ✓'; }
+
+/* P0-5:Arena worktree 隔离徽标 / diff 统计 / 回并 / 清理 */
+.arena-col-meta { display: flex; align-items: center; gap: 8px; }
+.arena-iso { font-size: var(--fs-md); color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.arena-diff-sum { color: var(--text-dim); }
+.arena-merge-btn { font: inherit; font-size: var(--fs-md); padding: 1px 8px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg); color: var(--text); cursor: pointer; }
+.arena-merge-btn:hover { border-color: var(--accent); color: var(--accent); }
+.arena-diff-files { margin-top: 4px; font-size: var(--fs-md); color: var(--text-dim); }
+.arena-diff-files summary { cursor: pointer; }
+.arena-diff-files ul { margin: 4px 0 0; padding-left: 18px; max-height: 120px; overflow-y: auto; }
+.arena-col-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

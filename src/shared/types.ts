@@ -1468,6 +1468,11 @@ export interface KinetAPI {
   deleteMemoryTriple(tripleId: string): Promise<{ ok: boolean }>;
   // ── Arena 深度统计 ──
   arenaStats(): Promise<Array<{ engine: string; sessions: number; totalCost: number; totalTokens: number; totalTools: number; avgCost: number; avgTokens: number; avgTools: number; avgTurnDurationMs: number; costByDay: Array<{ date: string; cost: number }> }>>;
+  // Arena worktree 隔离(P0-5):起跑建独立 detached worktree / 每引擎 diff 统计 / 回并 / 清理
+  arenaStartRun(cwd: string, engines: string[]): Promise<ArenaStartRunResult>;
+  arenaRunDiff(runId: string): Promise<ArenaRunDiffResult>;
+  arenaRunMerge(runId: string, engine: string): Promise<ArenaMergeResult>;
+  arenaRunCleanup(runId: string): Promise<{ ok: boolean; removed: string[]; error?: string }>;
   // ── 用量看板聚合(KPI/环比/热力图/模型/引擎/会话)──
   usageStats(rangeDays: number): Promise<{
     range: { cost: number; totalTokens: number; inputTokens: number; outputTokens: number; requests: number; cacheRead: number; cacheCreation: number };
@@ -1803,4 +1808,48 @@ export function applyEvent(conv: Conversation, ev: AgentEvent): void {
       break;
     }
   }
+}
+
+// ── Arena worktree 隔离(P0-5)──
+export interface ArenaWorktreeEntry {
+  /** 引擎在该 worktree 里的工作目录(源 cwd 是仓库子目录时保留相对路径) */
+  cwd: string;
+  /** worktree 根目录(git worktree add 的目标) */
+  path: string;
+}
+export interface ArenaStartRunResult {
+  runId: string;
+  isolated: boolean;
+  baseSha?: string;
+  repoRoot?: string;
+  reason?: string;
+  engines: Record<string, ArenaWorktreeEntry>;
+}
+export interface ArenaFileDiff {
+  path: string;
+  added: number;
+  deleted: number;
+  binary?: boolean;
+}
+export interface ArenaEngineDiff {
+  engine: string;
+  files: ArenaFileDiff[];
+  fileCount: number;
+  added: number;
+  deleted: number;
+  error?: string;
+}
+export interface ArenaRunDiffResult {
+  ok: boolean;
+  runId: string;
+  baseSha?: string;
+  engines: Record<string, ArenaEngineDiff>;
+  error?: string;
+}
+export interface ArenaMergeResult {
+  ok: boolean;
+  engine: string;
+  files: number;
+  error?: string;
+  output?: string;
 }

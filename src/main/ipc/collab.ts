@@ -454,6 +454,15 @@ export function register(): void {
     deps.toggleArenaWindow(cwd && cwd.trim() ? cwd.trim() : undefined);
     return true;
   });
+  // Arena worktree 隔离(P0-5):每引擎独立 detached worktree;diff 统计 / 回并 / 清理
+  ipcMain.handle('arena-start-run', (_e, cwd: string, engines?: string[]) => {
+    const { startArenaRun } = require('../worktree');
+    const list = Array.isArray(engines) && engines.length ? engines.map(String) : ['direct', 'directV2', 'directV3', 'directV4', 'claudeCode', 'codex'];
+    return startArenaRun(String(cwd ?? ''), list);
+  });
+  ipcMain.handle('arena-run-diff', (_e, runId: string) => require('../worktree').arenaRunDiff(String(runId ?? '')));
+  ipcMain.handle('arena-run-merge', (_e, runId: string, engine: string) => require('../worktree').arenaRunMerge(String(runId ?? ''), String(engine ?? '')));
+  ipcMain.handle('arena-run-cleanup', (_e, runId: string) => require('../worktree').arenaRunCleanup(String(runId ?? '')));
   ipcMain.handle('list-dir', (_e, absPath: string) => deps.listDirAbs(absPath));
   // 在用户默认程序里打开 URL(file:// → 系统默认程序 / http(s) → 默认浏览器)。
   // 文件树右键「在浏览器中打开」用 file:// 协议;浏览器/外链用 http(s)。

@@ -202,6 +202,11 @@ const api: KinetAPI = {
   deleteMemoryTriple: (tripleId: string) => ipcRenderer.invoke('delete-memory-triple', tripleId),
   // Arena 深度统计
   arenaStats: () => ipcRenderer.invoke('arena-stats'),
+  // Arena worktree 隔离(P0-5)
+  arenaStartRun: (cwd, engines) => ipcRenderer.invoke('arena-start-run', cwd, engines),
+  arenaRunDiff: (runId) => ipcRenderer.invoke('arena-run-diff', runId),
+  arenaRunMerge: (runId, engine) => ipcRenderer.invoke('arena-run-merge', runId, engine),
+  arenaRunCleanup: (runId) => ipcRenderer.invoke('arena-run-cleanup', runId),
   // 用量看板聚合(KPI/热力图/模型/会话)
   usageStats: (rangeDays: number) => ipcRenderer.invoke('usage-stats', rangeDays),
   turnTokens5h: () => ipcRenderer.invoke('turn-tokens-5h'),
