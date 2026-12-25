@@ -78,6 +78,7 @@ import { privacyGate } from './privacy-gate';
 import { takeSnapshot } from './snapshots';
 import type { ChatMsg, ConfigSnapshot, SandboxMode, ConfirmMeta } from '../shared/types';
 import { checkAgentPolicy } from './agent-policy';
+import { wrapShell, isSandboxViolation, isSeatbeltSetupFailure, formatSandboxDenial, sandboxActive } from './sandbox';
 import { compactHistory } from './AgentLoop';
 import { closeBoard, ensureBoard, getBoard } from './blackboard';
 
@@ -365,7 +366,29 @@ export function guardToolArgs(tool: Tool, args: Record<string, unknown>): string
 // Windows 编码修复:cmd.exe 默认 codepage 936 (GBK),中文输出 toString('utf8') 会乱码。
 // 修复策略:Windows 下用 `chcp 65001` 切换到 UTF-8 codepage,再用 execFile 直接捕获 Buffer,
 // 通过 decodeBuffer 转码(复用 read_file 的编码检测逻辑)。
-export function shellExec(command: string, cwd: string, timeoutMs = 120_000, signal?: AbortSignal): Promise<string> {
+export function shellExec(
+  command: string,
+  cwd: string,
+  timeoutMs = 120_000,
+  signal?: AbortSignal,
+  opts: { sandbox?: SandboxMode; convId?: string; profileDir?: string } = {},
+): Promise<string> {
+  // P0-4:按沙箱档位包装命令(macOS Seatbelt;其他平台降级)。缺省读设置;fullAccess 不套。
+  const mode: SandboxMode = opts.sandbox ?? getSettings().sandbox ?? 'workspaceWrite';
+  const w = wrapShell(command, cwd, mode, { convId: opts.convId, profileDir: opts.profileDir });
+  if (w.blocked) return Promise.resolve(w.blocked);
+  const notice = w.notice ? `[sandbox] ${w.notice}\n` : '';
+  return execShellOnce(w.cmd, cwd, timeoutMs, signal).then(async (out) => {
+    // Seatbelt 自身应用失败(外层已受限/被禁用):自动降级重跑一次,不让所有命令都报沙箱错。
+    if (w.wrapped && isSeatbeltSetupFailure(out)) {
+      const fallback = await execShellOnce(command, cwd, timeoutMs, signal);
+      return `${notice}[sandbox] Seatbelt 无法应用,本条已自动降级为无沙箱执行。\n${fallback}`;
+    }
+    return notice + out;
+  });
+}
+
+function execShellOnce(command: string, cwd: string, timeoutMs = 120_000, signal?: AbortSignal): Promise<string> {
   // Windows:前缀 chcp 65001 切换 codepage,避免 GBK 中文乱码
   const isWin = process.platform === 'win32';
   const finalCmd = isWin ? `chcp 65001 >nul 2>nul & ${command}` : command;
@@ -538,7 +561,19 @@ const shell: Tool = {
     const reqSec = Number(args.timeout);
     const explicitMs = Number.isFinite(reqSec) && reqSec > 0 ? Math.min(900, Math.max(1, reqSec)) * 1000 : 0;
     const budgetMs = explicitMs || (longTask ? 600_000 : 120_000);
-    const out = await guardFocus(finalCmd, () => shellExec(finalCmd, ctx.cwd, budgetMs, ctx.signal));
+    // P0-4:shell 走 OS 级沙箱(macOS Seatbelt;其他平台降级)。ctx.sandbox 由引擎按设置注入。
+    const sbMode: SandboxMode = ctx.sandbox ?? getSettings().sandbox ?? 'workspaceWrite';
+    let out = await guardFocus(finalCmd, () => shellExec(finalCmd, ctx.cwd, budgetMs, ctx.signal, { sandbox: sbMode, convId: ctx.convId }));
+    // 违规识别与可重试:被沙箱拒绝 → 结构化说明;经确认桥问一次「本次脱离沙箱重跑」。
+    if (sandboxActive(sbMode) && isSandboxViolation(out) && !isSeatbeltSetupFailure(out)) {
+      const retryOk = await ctx.confirm(
+        `⚠️ 沙箱拒绝了这条命令(写工作区外文件或访问非 localhost 网络),是否脱离沙箱重跑一次?\n${finalCmd}`,
+        { cwd: ctx.cwd, source: 'sandbox', convId: ctx.convId, rawCmd: finalCmd },
+      );
+      if (!retryOk) return formatSandboxDenial(out, sbMode);
+      const retryOut = await guardFocus(finalCmd, () => shellExec(finalCmd, ctx.cwd, budgetMs, ctx.signal, { sandbox: 'fullAccess', convId: ctx.convId }));
+      out = `[sandbox] 用户已确认本次脱离沙箱重跑(原命令被 ${sbMode} 沙箱拒绝)。\n${retryOut}`;
+    }
     // 时间戳头:LLM 手算 epoch 窗口必错(实测 DB 查询查空→误判"没事件"),直接把当前时刻喂给它。
     const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
     const header = `[now: ${stamp} | epoch=${Math.floor(Date.now() / 1000)}]\n`;

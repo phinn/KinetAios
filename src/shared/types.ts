@@ -42,7 +42,8 @@ export interface ConfirmMeta {
   ruleAction?: 'deny' | 'ask' | 'allow' | 'none';
   ruleReason?: string;
   ruleSource?: string;
-  source?: 'shell' | 'wait_for' | 'computer-use' | 'other';
+  /** sandbox = shell 被沙箱拒绝后请求「脱离沙箱重跑一次」(必须人工确认,不走只读/前缀快捷放行) */
+  source?: 'shell' | 'wait_for' | 'computer-use' | 'sandbox' | 'other';
   /** 所属会话 id(session 级前缀白名单按会话隔离;缺省 = 全局) */
   convId?: string;
   /** 原始命令文本(display 文本可能带「⚠️ 策略要求确认…」前缀;前缀匹配/信任分类/Guardian 都用原始命令) */

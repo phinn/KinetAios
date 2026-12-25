@@ -200,17 +200,23 @@ function shellTrustStat(): ReturnType<typeof findToolStat> {
 async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const s = getSettings();
   const raw = (meta?.rawCmd ?? cmd).trim();
-  // 自动放行:approval=never 或 sandbox=fullAccess(完全访问 = 信任一切操作,与 CLI 引擎 bypassPermissions 对齐)。
-  // / Auto-approve: approval=never OR sandbox=fullAccess (matches CLI engines' bypassPermissions).
-  if (s.approval === 'never' || s.sandbox === 'fullAccess') return Promise.resolve(true);
+  // 自动放行:仅 approval=never。
+  // P0-4:沙箱档位与审批策略解耦 —— sandbox=fullAccess 只代表 shell 不套沙箱,不再自动免确认
+  // (否则「完全访问」会同时绕过内核沙箱与人工审批两道闸)。
+  // / Auto-approve: approval=never only. Sandbox tier is decoupled from approval since P0-4.
+  if (s.approval === 'never') return Promise.resolve(true);
+  // 以下快捷放行只适用于普通 shell 调用;source='sandbox' 是「脱离沙箱重跑」请求,必须人工确认。
+  const shellSource = !meta?.source || meta.source === 'shell';
   // 只读白名单:即使 approval=always 也放行(工具事件里仍会显示完整命令,只是不弹窗)。
-  if (isReadOnlyCommand(raw)) return Promise.resolve(true);
+  if (shellSource && isReadOnlyCommand(raw)) return Promise.resolve(true);
   // 前缀白名单(P0-2):本会话允许 / 总是允许(用户级) / 策略文件 match:'prefix' 的 allow 规则 → 直接放行。
   // 余下部分含命令分隔符/替换的不算命中(见 agent-policy.prefixMatches)。
   const convKey = meta?.convId || '__global__';
-  const sess = sessionPrefixes.get(convKey);
-  if (sess && [...sess].some((p) => prefixMatches(raw, p))) return Promise.resolve(true);
-  if (checkApprovedPrefix(raw, meta?.cwd ?? '')) return Promise.resolve(true);
+  if (shellSource) {
+    const sess = sessionPrefixes.get(convKey);
+    if (sess && [...sess].some((p) => prefixMatches(raw, p))) return Promise.resolve(true);
+    if (checkApprovedPrefix(raw, meta?.cwd ?? '')) return Promise.resolve(true);
+  }
   // ── Trust Dial 接线(P0-2):动作分类 + 历史遥测 + approval 档位 → 要不要问 ──
   // 非 shell 来源(wait_for 探测 / computer-use)按系统级处理(除 never 外都要确认)。
   const action: ActionProfile = meta?.source && meta.source !== 'shell'

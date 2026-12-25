@@ -7155,6 +7155,7 @@ async function showSettings() {
           <option value="workspaceWrite" ${s.sandbox === 'workspaceWrite' ? 'selected' : ''}>${tr('settings.sandbox.workspaceWrite')}</option>
           <option value="fullAccess" ${s.sandbox === 'fullAccess' ? 'selected' : ''}>${tr('settings.sandbox.fullAccess')}</option>
         </select></div>
+        <div class="field-desc">${tr('settings.sandbox.desc')}</div>
         <div class="field"><label>${tr('settings.defaultEngine')}</label><select id="s-default-engine">
           <option value="direct" ${s.defaultEngine === 'direct' ? 'selected' : ''}>${tr('engine.direct')}</option>
           <option value="directV2" ${s.defaultEngine === 'directV2' ? 'selected' : ''}>${tr('engine.directV2')}</option>
