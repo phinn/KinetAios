@@ -150,7 +150,7 @@ test('runHooks 真实子进程:PreToolUse deny 阻断 / 改写参数;环境变�
   }
 });
 
-test('PostToolUse 反馈截断 ≤500 字并加 [hook] 前缀;超时只记录不阻断', () => {
+test('PostToolUse 反馈截断 ≤500 字并包裹为 untrusted hook_output;超时只记录不阻断', () => {
   const dir = tmp('kinet-hooks-post-');
   const userFile = path.join(dir, 'hooks.json');
   const trustFile = path.join(dir, 'trust.json');
@@ -163,8 +163,9 @@ test('PostToolUse 反馈截断 ≤500 字并加 [hook] 前缀;超时只记录不
       ],
     }));
     const fb = runPostToolUseHooks('write_file', '{}', 'ok', process.cwd(), 'c1');
-    assert.ok(fb.startsWith('\n\n[hook] '), fb.slice(0, 30));
-    assert.equal(fb.replace('\n\n[hook] ', '').length, 500, '单条输出截断到 500 字符');
+    assert.ok(fb.startsWith('\n\n<hook_output source="PostToolUse" trust="untrusted">'), fb.slice(0, 60));
+    const body = fb.slice('\n\n'.length).replace(/^<hook_output[^>]*>\n/, '').replace(/\n<\/hook_output>$/, '');
+    assert.equal(body.split('\n')[1], '- ' + 'x'.repeat(500), '声明行之后的单条输出截断到 500 字符');
     assert.equal(runPostToolUseHooks('read_file', '{}', 'ok', process.cwd(), 'c1'), '', '不匹配的 hook 不产生反馈');
 
     const t0 = Date.now();
@@ -191,7 +192,7 @@ test('UserPromptSubmit / SessionStart:deny 可阻断,输出进上下文', () => 
     }));
     const s = runPromptHooks('SessionStart', undefined, process.cwd(), 'c1');
     assert.equal(s.decision, 'allow');
-    assert.match(s.context, /\[hook SessionStart\][\s\S]*团队规范/);
+    assert.match(s.context, /<hook_output source="SessionStart" trust="untrusted">[\s\S]*团队规范[\s\S]*<\/hook_output>/);
     const deny = runPromptHooks('UserPromptSubmit', '帮我 rm -rf /tmp/x', process.cwd(), 'c1');
     assert.equal(deny.decision, 'deny');
     assert.match(deny.reason ?? '', /禁止破坏性操作/);
