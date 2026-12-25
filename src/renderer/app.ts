@@ -4533,11 +4533,17 @@ function renderIntentBar(list: IntentInfo[]): void {
 // ── 工作流卡(team 超集):阶段时间轴 + agent 胶囊网格,聊天流内嵌 ──
 // 状态语义与 todo 卡一致:done 绿 / running 橙(发光)/ failed 红 / pending 灰。
 // 数据由 AgentEvent.workflow 整表替换驱动(与 todo 同模式),随 turn 持久化 → 历史回放可见最终态。
+// 工作流卡内容签名(增量更新用;卡片重建与增量判断共用同一口径)
+function workflowCardSig(w: WorkflowState): string {
+  return w.stages.map((s) => s.label + s.status + (s.reviewRounds ?? '') + (s.reviewStatus ?? '') + s.members.map((m) => m.name + m.status + (m.summary ?? '')).join('|')).join('\u0001')
+    + w.status + (w.usd ?? 0) + (w.template ?? '') + (w.budgetUsd ?? '') + (w.reviewRounds ?? '') + (w.deliverables ?? '') + (w.stoppedReason ?? '');
+}
+
 function buildWorkflowCard(w: WorkflowState): HTMLElement {
   const el = document.createElement('div');
   el.className = 'step workflow-card';
   // 内容签名:增量更新用(状态/摘要变化才重建)
-  el.dataset.sig = w.stages.map((s) => s.label + s.status + s.members.map((m) => m.name + m.status + (m.summary ?? '')).join('|')).join('\u0001') + w.status;
+  el.dataset.sig = workflowCardSig(w);
   const det = document.createElement('details');
   det.open = w.status === 'running'; // 运行中展开,结束后收起(用户可点开)
   const summary = document.createElement('summary');
@@ -4549,9 +4555,21 @@ function buildWorkflowCard(w: WorkflowState): HTMLElement {
     : w.status === 'done' ? svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>')
     : w.status === 'cancelled' ? svg('<circle cx="12" cy="12" r="8"/>')
     : svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>');
-  summary.innerHTML = `<span class="name">${statusIcon} ${esc(w.title)}</span>` +
-    `<span class="wf-sum">${doneStages}/${w.stages.length}${failedStages ? ` · ${failedStages} ${sv.xCircle}` : ''} · ${totalMembers} agents${w.usd > 0 ? ` · $${w.usd.toFixed(4)}` : ''}</span>`;
+  // 团队进化 4:模板/领域标签 + 成本/预算 + 评审打回轮次 + 交付物数量
+  const tag = w.template ? `<span class="wf-tag">${esc(w.template)}${w.domain ? ` · ${esc(w.domain)}` : ''}</span>` : '';
+  const budgetText = w.budgetUsd && w.budgetUsd > 0 ? `/${w.budgetUsd.toFixed(2)}` : '';
+  const reviewText = (w.reviewRounds ?? 0) > 0 ? ` · 评审打回 ${w.reviewRounds} 轮` : '';
+  const delivText = (w.deliverables ?? 0) > 0 ? ` · 交付物 ${w.deliverables}` : '';
+  summary.innerHTML = `<span class="name">${statusIcon} ${esc(w.title)}</span>${tag}` +
+    `<span class="wf-sum">${doneStages}/${w.stages.length}${failedStages ? ` · ${failedStages} ${sv.xCircle}` : ''} · ${totalMembers} agents${w.usd > 0 || budgetText ? ` · $${w.usd.toFixed(4)}${budgetText}` : ''}${reviewText}${delivText}</span>`;
   det.appendChild(summary);
+  // 团队预算耗尽/叫停提示(团队进化 4)
+  if (w.stoppedReason) {
+    const notice = document.createElement('div');
+    notice.className = 'wf-notice';
+    notice.textContent = `⚠ ${w.stoppedReason}`;
+    det.appendChild(notice);
+  }
 
   const timeline = document.createElement('div');
   timeline.className = 'wf-timeline';
@@ -4576,6 +4594,18 @@ function buildWorkflowCard(w: WorkflowState): HTMLElement {
       : stage.status === 'failed' ? svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>')
       : svg('<circle cx="12" cy="12" r="8"/>');
     head.appendChild(st);
+    // 团队进化 4:评审结论徽标(打回轮次 / 未通过)
+    if (stage.reviewStatus === 'exhausted') {
+      const rv = document.createElement('span');
+      rv.className = 'wf-stage-review wf-review-fail';
+      rv.textContent = `评审未通过${stage.reviewRounds ? ` · 打回 ${stage.reviewRounds} 轮` : ''}`;
+      head.appendChild(rv);
+    } else if ((stage.reviewRounds ?? 0) > 0) {
+      const rv = document.createElement('span');
+      rv.className = 'wf-stage-review';
+      rv.textContent = `评审通过 · 打回 ${stage.reviewRounds} 轮`;
+      head.appendChild(rv);
+    }
     row.appendChild(head);
     // 成员胶囊网格
     if (stage.members.length) {
@@ -5044,9 +5074,7 @@ function updateLastTurnIncremental(): void {
   }
   // 工作流卡增量更新:workflow_run 状态推进 → t.workflow 变化 → 按签名替换(同 todo 模式)。
   const oldWfCard = turnEl.querySelector('.workflow-card');
-  const wfSig = t.workflow
-    ? t.workflow.stages.map((s) => s.label + s.status + s.members.map((m) => m.name + m.status + (m.summary ?? '')).join('|')).join('\u0001') + t.workflow.status
-    : '';
+  const wfSig = t.workflow ? workflowCardSig(t.workflow) : '';
   if (wfSig) {
     if (!oldWfCard || (oldWfCard as HTMLElement).dataset.sig !== wfSig) {
       const fresh = buildWorkflowCard(t.workflow!);

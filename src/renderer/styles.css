@@ -2669,6 +2669,11 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
 @keyframes wfpulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.5); opacity: 0.55; } }
 /* 回合结束后工作流胶囊停跳(同 todo-spin 停转逻辑) */
 .turn:not(.streaming) .wf-chip-running .wf-chip-dot { animation: none; }
+/* 团队进化 4:团队卡扩展(模板/领域标签、评审徽标、叫停提示) */
+.wf-tag { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; font-size: var(--fs-sm); border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-soft)); color: var(--text-dim); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.wf-stage-review { flex-shrink: 0; padding: 1px 7px; border-radius: 999px; font-size: var(--fs-sm); color: var(--text-dim); border: 1px solid var(--border-soft); background: color-mix(in srgb, var(--text) 4%, transparent); }
+.wf-stage-review.wf-review-fail { color: var(--err); border-color: color-mix(in srgb, var(--err) 40%, var(--border-soft)); background: color-mix(in srgb, var(--err) 8%, transparent); }
+.wf-notice { margin-top: 8px; padding: 5px 9px; border-radius: 8px; font-size: var(--fs-sm); color: var(--err); border: 1px solid color-mix(in srgb, var(--err) 40%, var(--border-soft)); background: color-mix(in srgb, var(--err) 8%, transparent); }
 .wf-tool-sum { color: var(--text-faint); font-size: var(--fs-sm); }
 /* ── 命令面板(Ctrl/Cmd+K)── */
 #palette { position: fixed; inset: 0; z-index: var(--z-topmost); background: rgba(0, 0, 0, 0.35); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; }

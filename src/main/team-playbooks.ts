@@ -17,6 +17,15 @@ export interface PlaybookMember {
   role: string;
 }
 
+export interface StageReviewDef {
+  /** 被打回后需要修订的成员名(原作者) */
+  authors: string[];
+  /** 评审成员名;省略 = 本阶段全部成员中输出 VERDICT 的 */
+  reviewers?: string[];
+  /** 最多打回(修订+复审)轮数,默认 1,上限 3;0 = 不打回 */
+  maxRounds?: number;
+}
+
 export interface PlaybookStage {
   label: string;
   /** 参与本阶段的成员名(必须在 members 里存在) */
@@ -24,13 +33,17 @@ export interface PlaybookStage {
   /** 阶段任务说明(可含 {goal}) */
   prompt: string;
   depends_on?: string[];
+  /** 团队进化 4:评审打回配置(reviewer 输出 VERDICT: CHANGES_REQUESTED → 把意见回灌给 authors 修订并复审) */
+  review?: StageReviewDef;
 }
 
 export interface TeamBudget {
   maxMembers: number;
   maxStages: number;
-  /** 团队级成本上限(USD),0 = 不设限(第 4 项起在编排层执行) */
+  /** 团队级成本上限(USD),0 = 不设限(编排层执行) */
   maxUsd: number;
+  /** 团队成员并发上限(同阶段并行成员一次最多跑几个;默认 4) */
+  maxConcurrency: number;
 }
 
 export interface TeamPlaybook {
@@ -48,8 +61,8 @@ export interface TeamPlaybook {
   budget: TeamBudget;
 }
 
-/** 模板默认团队预算:6 人 / 5 阶段 / $3 上限(可被 assemble_team 的 budget 参数覆盖)。 */
-export const DEFAULT_TEAM_BUDGET: TeamBudget = { maxMembers: 6, maxStages: 5, maxUsd: 3 };
+/** 模板默认团队预算:6 人 / 5 阶段 / $3 上限 / 并发 4(可被 assemble_team 的 budget 参数覆盖)。 */
+export const DEFAULT_TEAM_BUDGET: TeamBudget = { maxMembers: 6, maxStages: 5, maxUsd: 3, maxConcurrency: 4 };
 
 /** 内置模板(4 个)。id 稳定,UI 与 system prompt 按 id 引用。 */
 export const BUILTIN_PLAYBOOKS: readonly TeamPlaybook[] = [
@@ -82,7 +95,8 @@ export const BUILTIN_PLAYBOOKS: readonly TeamPlaybook[] = [
         label: '代码评审',
         members: ['reviewer'],
         depends_on: ['实现'],
-        prompt: '目标：{goal}\n评审上一阶段的实现：正确性、边界条件、安全、可维护性。按交付物格式给出 VERDICT（PASS / CHANGES_REQUESTED）与分级问题清单。',
+        prompt: '目标：{goal}\n评审上一阶段的实现：正确性、边界条件、安全、可维护性。按交付物格式给出 VERDICT（PASS / CHANGES_REQUESTED）与分级问题清单。\n若判 CHANGES_REQUESTED，作者会自动按你的意见修订并由你复审（最多 1 轮）——问题要具体到文件:行号与改法。',
+        review: { authors: ['backend', 'frontend'], reviewers: ['reviewer'], maxRounds: 1 },
       },
       {
         label: '测试验证',
@@ -275,8 +289,8 @@ export interface AssemblePlan {
   title: string;
   domain: string;
   members: Array<{ name: string; role: string; roleTitle: string | null }>;
-  /** 可直接交给 workflow_run 的 stages(goal 已替换) */
-  stages: Array<{ label: string; members: Array<{ name: string; prompt: string }>; depends_on?: string[] }>;
+  /** 可直接交给 workflow_run 的 stages(goal 已替换;含 review 配置) */
+  stages: Array<{ label: string; members: Array<{ name: string; prompt: string }>; depends_on?: string[]; review?: StageReviewDef }>;
   acceptance: string[];
   budget: TeamBudget;
 }
@@ -291,6 +305,7 @@ function normBudget(input?: Partial<TeamBudget> | null): TeamBudget {
     maxMembers: Math.max(1, Math.floor(num(b.maxMembers, DEFAULT_TEAM_BUDGET.maxMembers))),
     maxStages: Math.max(1, Math.floor(num(b.maxStages, DEFAULT_TEAM_BUDGET.maxStages))),
     maxUsd: num(b.maxUsd, DEFAULT_TEAM_BUDGET.maxUsd),
+    maxConcurrency: Math.max(1, Math.floor(num(b.maxConcurrency, DEFAULT_TEAM_BUDGET.maxConcurrency)) || 1),
   };
 }
 
@@ -326,9 +341,16 @@ export function planTeamAssembly(
         label: st.label,
         members: ms.map((n) => ({ name: n, prompt })),
         ...(st.depends_on?.length ? { depends_on: st.depends_on.filter((d) => playbook.stages.slice(0, budget.maxStages).some((x) => x.label === d)) } : {}),
+        ...(st.review ? {
+          review: {
+            authors: st.review.authors.filter((n) => allowed.has(n)),
+            ...(st.review.reviewers?.length ? { reviewers: st.review.reviewers.filter((n) => allowed.has(n)) } : {}),
+            ...(st.review.maxRounds !== undefined ? { maxRounds: st.review.maxRounds } : {}),
+          },
+        } : {}),
       };
     })
-    .filter((st) => st.members.length > 0);
+    .filter((st) => st.members.length > 0 && (!st.review || st.review.authors.length > 0));
   return {
     playbookId: playbook.id,
     title: `${playbook.title}: ${g.slice(0, 40) || '未命名任务'}`,

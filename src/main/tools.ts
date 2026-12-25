@@ -10,8 +10,10 @@ import { waitFor, formatWaitResult, inferWaitKind, WAIT_KINDS, type WaitKind, ty
 import { formatPathMiss } from './did-you-mean';
 import { getRole, roleCatalogText, type RoleToolkit } from './agent-roles';
 import { resolvePlaybook, planTeamAssembly, playbookCatalogText, type TeamBudget } from './team-playbooks';
-import { registerTeamMeta, closeTeamMeta } from './team-meta';
-import { cleanupTeamWorktrees } from './team-worktree';
+import { registerTeamMeta, closeTeamMeta, getTeamMeta, getTeamStats, teamBudgetStopReason, addTeamReviewRound, setTeamDeliverableCount } from './team-meta';
+import { cleanupTeamWorktrees, teamWorktreesSummary } from './team-worktree';
+import { normalizeReview, collectReviewVerdicts, reviewDecision, buildRevisionPrompt, buildReReviewPrompt, type StageReview } from './team-review';
+import { collectTeamDeliverables } from './team-deliverables';
 import crypto from 'node:crypto';
 
 // 原子写:同目录 tmp 文件 + rename 替换。直接 writeFileSync 覆盖在写一半崩溃/断电时会留下
@@ -2957,17 +2959,20 @@ const workflowRun: Tool = {
     '**与 team_broadcast 的区别**:team_broadcast 是单轮全员并行;workflow_run 是多阶段流水线,\n' +
     '支持「并行调研 → 交叉评审 → 终审合成」这类分阶段编排。UI 会实时渲染阶段时间轴 + agent 胶囊。\n\n' +
     '约束:\n' +
-    '- 需要先 spawn_team 创建团队,成员跑在该 team 的 members 上(member history 持久累积)\n' +
+    '- 需要先 spawn_team / assemble_team 创建团队,成员跑在该 team 的 members 上(member history 持久累积)\n' +
     '- 阶段上限 7,单阶段成员上限 8(复用 team 上限),总耗时 = 各阶段串行之和\n' +
+    '- 阶段可带 `review: { authors: [成员名], reviewers?: [成员名], maxRounds?: 1 }`(团队进化 4):\n' +
+    '  reviewer 输出 `VERDICT: CHANGES_REQUESTED` 时自动把评审意见回灌给 authors 修订、再让 reviewers 复审(最多 maxRounds 轮,上限 3);\n' +
+    '  轮次用尽仍未通过 → 阶段标 failed。团队级预算(maxUsd)耗尽时自动停止后续阶段\n' +
     '- 适合任务间有依赖的多步编排;各任务完全独立时直接 team_broadcast 更省',
   parameters: {
     type: 'object',
     properties: {
-      team_id: { type: 'string', description: 'spawn_team 返回的 team_id' },
+      team_id: { type: 'string', description: 'spawn_team / assemble_team 返回的 team_id' },
       title: { type: 'string', description: '工作流名(显示用),如 "深度事实核查流水线"' },
       stages: {
         type: 'array',
-        description: '阶段列表(串行执行)。每个阶段 = { label, members: [{name, prompt}] }',
+        description: '阶段列表(串行执行)。每个阶段 = { label, members: [{name, prompt}], review? }',
         items: {
           type: 'object',
           properties: {
@@ -2984,6 +2989,16 @@ const workflowRun: Tool = {
                 required: ['name', 'prompt'],
               },
             },
+            review: {
+              type: 'object',
+              description: '可选:评审打回配置。reviewer 输出 VERDICT: CHANGES_REQUESTED → authors 自动修订 → reviewers 复审(最多 maxRounds 轮)',
+              properties: {
+                authors: { type: 'array', items: { type: 'string' }, description: '被打回后需要修订的原作者成员名' },
+                reviewers: { type: 'array', items: { type: 'string' }, description: '评审成员名;省略 = 本阶段全部成员' },
+                maxRounds: { type: 'number', description: '最多打回(修订+复审)轮数,默认 1,上限 3' },
+              },
+              required: ['authors'],
+            },
           },
           required: ['label', 'members'],
         },
@@ -2996,7 +3011,7 @@ const workflowRun: Tool = {
     const teamId = String(args.team_id ?? '').trim();
     const title = String(args.title ?? '').trim() || '工作流';
     const stageDefs = (args.stages as Array<{
-      label?: string; members?: Array<{ name?: string; prompt?: string }>;
+      label?: string; members?: Array<{ name?: string; prompt?: string }>; review?: StageReview;
     }> | undefined) ?? [];
     if (!teamId) return '缺少 team_id';
     if (stageDefs.length === 0) return '缺少 stages';
@@ -3008,15 +3023,19 @@ const workflowRun: Tool = {
 
     // 校验 + 初始化状态骨架(全部 pending)。prompt 不进 UI 状态(太长),只留在本地驱动执行。
     const stagePrompts: string[][] = [];
+    const stageReviews: Array<ReturnType<typeof normalizeReview>> = [];
     // 各阶段结果(workflow_run 返回的 answers)。run 闭包内声明 — 模块级会跨并发调用互相污染。
     const results: Array<{ text: string; answers: Map<string, string> }> = [];
-    const state = {
+    // 团队进化 4:团队元数据(模板/领域/预算)+ 团队卡字段 + 团队级预算早停
+    const meta = getTeamMeta(teamId);
+    const state: import('../shared/types').WorkflowState = {
       workflowId: teamId,
       title,
       stages: [] as import('../shared/types').WorkflowStage[],
       activeStage: 0,
-      status: 'running' as import('../shared/types').WorkflowState['status'],
+      status: 'running',
       usd: 0,
+      ...(meta ? { domain: meta.domain, template: meta.template, budgetUsd: meta.budget.maxUsd } : {}),
     };
     for (const sd of stageDefs) {
       const label = String(sd.label ?? '').trim() || '阶段';
@@ -3033,15 +3052,42 @@ const workflowRun: Tool = {
         wms.push({ name, role: roster.find((r) => r.member_id === name)?.role ?? '', status: 'pending' });
         prompts.push(prompt);
       }
+      // 团队进化 4:review 配置校验(作者/评审必须属于本 team)并规范化
+      let rv: ReturnType<typeof normalizeReview> = null;
+      if (sd.review) {
+        for (const n of [...(sd.review.authors ?? []), ...(sd.review.reviewers ?? [])]) {
+          if (n && !rosterIds.has(String(n).trim())) return `阶段「${label}」的 review 引用了不存在的成员: ${n}`;
+        }
+        rv = normalizeReview(sd.review, ms.map((m) => String(m.name ?? '').trim()));
+      }
+      stageReviews.push(rv);
       state.stages.push({ label, status: 'pending', members: wms });
       stagePrompts.push(prompts);
     }
 
-    const emitState = (): void => ctx.emit?.({ type: 'workflow', state: JSON.parse(JSON.stringify(state)) });
+    // 团队卡实时带成本/评审轮次/交付物数(来自 team-meta 运行统计)
+    const syncStats = (): void => {
+      const st = getTeamStats(teamId);
+      state.usd = Number(st.usd.toFixed(6));
+      state.reviewRounds = st.reviewRounds;
+      state.deliverables = st.deliverables;
+    };
+    const emitState = (): void => { syncStats(); ctx.emit?.({ type: 'workflow', state: JSON.parse(JSON.stringify(state)) }); };
 
     // 阶段串行推进。上一阶段所有成员回答(含失败信息)汇总后注入下一阶段每条 prompt 前面。
     // teamRun 内部已处理:并行执行、member history 持久化、TeamEvent 实时事件、cost 上报。
+    let stoppedReason: string | null = null;
     for (let i = 0; i < state.stages.length; i++) {
+      // 团队进化 4:团队级预算耗尽 → 停止后续阶段(成员 runMember 内也会拒绝执行)
+      const budgetStop = teamBudgetStopReason(teamId);
+      if (budgetStop) {
+        stoppedReason = budgetStop;
+        state.activeStage = i;
+        state.stages[i].status = 'failed';
+        ctx.emit?.({ type: 'status', text: `⚠ [workflow] 团队预算耗尽,停止后续阶段: ${budgetStop}` });
+        emitState();
+        break;
+      }
       const stage = state.stages[i];
       stage.status = 'running';
       state.activeStage = i;
@@ -3071,6 +3117,60 @@ const workflowRun: Tool = {
       }
       results[i] = res;
 
+      // 团队进化 4:评审打回循环 —— reviewer 输出 VERDICT: CHANGES_REQUESTED → 评审意见回灌 authors 修订 → reviewers 复审,
+      // 最多 maxRounds 轮;轮次用尽仍未通过 → 阶段 failed(评审未通过)。
+      const rv = stageReviews[i];
+      let reviewRounds = 0;
+      let reviewOutcome: 'pass' | 'exhausted' | undefined;
+      if (rv) {
+        try {
+          let verdicts = collectReviewVerdicts(rv.reviewers, (n) => res.answers.get(n));
+          let decision = reviewDecision({ changes: verdicts.changes, revisedRounds: 0, maxRounds: rv.maxRounds });
+          while (decision === 'revise') {
+            reviewRounds++;
+            addTeamReviewRound(teamId);
+            ctx.emit?.({ type: 'status', text: `🔄 [workflow] 阶段「${stage.label}」评审打回(第 ${reviewRounds} 轮),作者修订: ${rv.authors.join(', ')}` });
+            const rev = await ctx.teamRun({
+              teamId,
+              memberNames: rv.authors,
+              message: buildRevisionPrompt({ round: reviewRounds, comments: verdicts.changes }),
+            });
+            for (const n of rv.authors) {
+              const a = rev.answers.get(n)?.trim();
+              if (a) res.answers.set(n, a);
+            }
+            const re = await ctx.teamRun({
+              teamId,
+              memberNames: rv.reviewers,
+              message: buildReReviewPrompt({ round: reviewRounds, revised: rv.authors.map((n) => ({ name: n, answer: (res.answers.get(n) ?? '').slice(0, 1200) })) }),
+            });
+            for (const n of rv.reviewers) {
+              const a = re.answers.get(n)?.trim();
+              if (a) res.answers.set(n, a);
+            }
+            verdicts = collectReviewVerdicts(rv.reviewers, (n) => res.answers.get(n));
+            decision = reviewDecision({ changes: verdicts.changes, revisedRounds: reviewRounds, maxRounds: rv.maxRounds });
+          }
+          reviewOutcome = decision === 'exhausted' ? 'exhausted' : 'pass';
+          // 作者修订后的版本回写它最早出现的前序阶段(最终汇总里"实现"阶段展示修订后内容)
+          for (const n of rv.authors) {
+            const a = res.answers.get(n);
+            if (!a) continue;
+            for (let pi = 0; pi < i; pi++) {
+              if (results[pi]?.answers.has(n)) {
+                results[pi].answers.set(n, a);
+                const pm = state.stages[pi]?.members.find((m) => m.name === n);
+                if (pm) pm.summary = a.slice(0, 300);
+                break;
+              }
+            }
+          }
+        } catch (e) {
+          reviewOutcome = 'exhausted';
+          ctx.emit?.({ type: 'status', text: `⚠ [workflow] 评审打回流程异常: ${(e as Error)?.message ?? e}` });
+        }
+      }
+
       let stageFailed = false;
       for (const m of stage.members) {
         const a = res.answers.get(m.name);
@@ -3078,24 +3178,37 @@ const workflowRun: Tool = {
         m.status = 'done';
         m.summary = a.slice(0, 300);
       }
-      // 任一成员失败 → 阶段标 failed(成员间互不掩盖);本阶段其余成员已由 teamRun 跑完
-      stage.status = stageFailed ? 'failed' : 'done';
+      if (reviewRounds > 0) stage.reviewRounds = reviewRounds;
+      if (reviewOutcome) stage.reviewStatus = reviewOutcome;
+      // 任一成员失败(或评审打回轮次用尽仍未通过)→ 阶段标 failed(成员间互不掩盖);本阶段其余成员已由 teamRun 跑完
+      stage.status = stageFailed || reviewOutcome === 'exhausted' ? 'failed' : 'done';
       emitState();
     }
 
-    state.status = state.stages.some((s) => s.status === 'failed') ? 'failed' : 'done';
+    state.status = stoppedReason || state.stages.some((s) => s.status === 'failed') ? 'failed' : 'done';
+    if (stoppedReason) state.stoppedReason = stoppedReason;
+    // 团队进化 4:交付物统一收集(黑板 artifacts → 落盘 <cwd>/.kinetaios/deliverables/team-xxx/)
+    const deliv = collectTeamDeliverables(teamId, { cwd: ctx.cwd, write: true });
+    setTeamDeliverableCount(teamId, deliv.items.length);
     emitState();
 
-    // 汇总输出给主 LLM(完整回答,主 agent 据此写最终答复)
-    const parts: string[] = [`# 工作流「${title}」完成`];
-    for (let i = 0; i < state.stages.length; i++) {
-      parts.push(`## 阶段 ${i + 1}:${state.stages[i].label}`);
-      for (const m of stageDefs[i].members!) {
-        const a = results[i].answers.get(String(m.name));
-        parts.push(`### ${m.name}\n${a || '(无回答)'}\n`);
-      }
-    }
-    return parts.join('\n');
+    // 汇总输出给主 LLM(阶段产出全文 + 团队执行摘要:模板/成本/预算/评审打回/待合回改动/交付物清单)
+    const { buildWorkflowSummaryText } = await import('./workflow-job');
+    const answersByLabel = new Map<string, Record<string, string>>();
+    state.stages.forEach((s, idx) => {
+      const rec: Record<string, string> = {};
+      for (const [n, a] of results[idx]?.answers ?? []) rec[n] = a;
+      answersByLabel.set(s.label, rec);
+    });
+    return buildWorkflowSummaryText({
+      teamId,
+      title,
+      stages: stageDefs.map((sd, idx) => ({ label: state.stages[idx].label, members: (sd.members ?? []).map((m) => ({ name: String(m.name ?? '') })) })),
+      answersByLabel,
+      stoppedReason,
+      cwd: ctx.cwd,
+      deliverables: deliv,
+    });
   },
 };
 
@@ -3115,7 +3228,7 @@ const workflowJobTool: Tool = {
     const teamId = String(args.team_id ?? '').trim();
     const title = String(args.title ?? '').trim() || '工作流';
     if (!teamId) return '缺少 team_id';
-    const stageDefs = (args.stages as Array<{ label?: string; members?: Array<{ name?: string; prompt?: string }> }> | undefined) ?? [];
+    const stageDefs = (args.stages as Array<{ label?: string; members?: Array<{ name?: string; prompt?: string }>; review?: StageReview }> | undefined) ?? [];
     if (stageDefs.length === 0) return '缺少 stages';
     if (stageDefs.length > 7) return '阶段过多(上限 7)';
     // 校验成员归属(与同步版一致),同时规整成 StageDef 传给后台执行体
@@ -3136,7 +3249,15 @@ const workflowJobTool: Tool = {
         if (!rosterIds.has(name)) return `成员「${name}」不在 team ${teamId} 中`;
         members.push({ name, prompt });
       }
-      stages.push({ label, members });
+      // 团队进化 4:review 配置校验并透传(与 workflow_run 一致)
+      let review: StageReview | undefined;
+      if (sd.review) {
+        for (const n of [...(sd.review.authors ?? []), ...(sd.review.reviewers ?? [])]) {
+          if (n && !rosterIds.has(String(n).trim())) return `阶段「${label}」的 review 引用了不存在的成员: ${n}`;
+        }
+        review = sd.review;
+      }
+      stages.push({ label, members, ...(review ? { review } : {}) });
     }
     const { submitWorkflowJob } = await import('./workflow-job');
     const r = await submitWorkflowJob({ convId: ctx.convId, teamId, title, stages });

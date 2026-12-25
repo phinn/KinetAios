@@ -26,6 +26,7 @@ import { getSettings } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 import { getRole, rolePromptAddon } from './agent-roles';
 import { ensureMemberWorktree, diffMemberWorktree, memberDiffSummary, type MemberWorktree } from './team-worktree';
+import { addTeamMemberUsage, teamBudgetStopReason } from './team-meta';
 
 const TEAM_TIMEOUT_MS = SUBAGENT_TIMEOUT_MS; // 单次 member 回答超时(与 dispatch_agent 对齐,8min)
 
@@ -77,6 +78,20 @@ export async function runMember(opts: {
   const { member, userMessage, runOpts } = opts;
   const { provider, snap, signal, cwd, confirm, convId, onTeamEvent } = runOpts;
   const history = parseMemberHistory(member.history);
+
+  // 团队进化 4:团队级预算已耗尽/被叫停 → 本次成员直接拒绝执行,不再调用 LLM。
+  // (编排层 workflow_run / workflow-job 会在阶段之间再检查 teamBudgetStopReason 并停止后续阶段)
+  const stopReason = teamBudgetStopReason(runOpts.teamId);
+  if (stopReason) {
+    try {
+      runOpts.onEvent?.({ type: 'subagent', name: member.name, engine: 'team', outcome: 'budget', llmCalls: 0, tokens: 0, costUSD: 0, toolCalls: 0, durationMs: 0 });
+    } catch { /* 结算事件失败不拖垮主流程 */ }
+    return {
+      newHistory: history,
+      answer: `错误: 团队预算已耗尽,已停止(${stopReason})`,
+      tokensIn: 0, tokensOut: 0, cacheRead: 0, usd: 0, worktree: null,
+    };
+  }
 
   // 超时控制。必须在结束后 removeEventListener,防止 dead listener 堆积在 parent signal 上。
   const ac = new AbortController();
@@ -213,6 +228,9 @@ export async function runMember(opts: {
   if (outcome !== 'budget' && answer && !answer.startsWith('[已中断')) {
     depositToBoard({ teamId: opts.runOpts.teamId, from: member.name, role: member.role, answer });
   }
+
+  // 团队进化 4:累加团队级运行统计(成本/token/成员执行次数)→ 编排层据此做团队预算早停、状态展示与摘要
+  addTeamMemberUsage(teamId, { usd: memberUsd, tokens: tokensIn + tokensOut });
 
   // 返回值记 real token 口径(上面 wrappedOnEvent 聚合的 API 真实用量,含缓存拆分),
   // 不再用 content.length 字符数冒充。history 侧折叠防无界膨胀:

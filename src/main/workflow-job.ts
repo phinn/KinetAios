@@ -10,10 +10,20 @@
 //
 // 纯函数拆出(topoOrder/validateStages/…)便于无 LLM 单测;submitWorkflowJob 是 IO 壳。
 
+import path from 'node:path';
 import type { ToolCtx } from './tools';
 import type { WorkflowState } from '../shared/types';
 import type { MemberRunOpts } from './teams';
 import { runMembersParallel } from './teams';
+import {
+  normalizeReview, collectReviewVerdicts, reviewDecision, buildRevisionPrompt, buildReReviewPrompt,
+  type StageReview,
+} from './team-review';
+import {
+  getTeamMeta, getTeamStats, teamBudgetStopReason, addTeamReviewRound, setTeamDeliverableCount,
+} from './team-meta';
+import { collectTeamDeliverables, formatDeliverablesSummary } from './team-deliverables';
+import { teamWorktreesSummary } from './team-worktree';
 
 /** workflow 执行所需环境(engines.ts 的 workflowJobFactory 注册/提供) */
 export interface WorkflowJobEnv {
@@ -37,6 +47,8 @@ export interface StageDef {
   depends_on?: string[];
   /** true = 与其他无依赖阶段并行跑(需要显式声明,防误烧 token) */
   parallel?: boolean;
+  /** 团队进化 4:评审打回配置(reviewer 输出 CHANGES_REQUESTED → authors 修订 → 复审,最多 maxRounds 轮) */
+  review?: StageReview;
 }
 
 const MAX_STAGE_MEMBERS = 8;
@@ -56,6 +68,15 @@ export function validateStages(
     if (s.members.length > MAX_STAGE_MEMBERS) return { error: `阶段「${label}」成员过多(上限 ${MAX_STAGE_MEMBERS})` };
     for (const m of s.members) {
       if (!m.name?.trim() || !m.prompt?.trim()) return { error: `阶段「${label}」的每个成员必须有 name 和 prompt` };
+    }
+    // 团队进化 4:review 配置结构校验(成员是否存在由工具层对照 roster 校验)
+    if (s.review) {
+      if (!Array.isArray(s.review.authors) || s.review.authors.filter((x) => typeof x === 'string' && x.trim()).length === 0) {
+        return { error: `阶段「${label}」的 review 需要 authors(需要修订的成员名数组)` };
+      }
+      if (s.review.maxRounds !== undefined && (!Number.isFinite(Number(s.review.maxRounds)) || Number(s.review.maxRounds) < 0)) {
+        return { error: `阶段「${label}」的 review.maxRounds 必须是非负数字` };
+      }
     }
     byLabel.set(label, s);
   }
@@ -232,6 +253,7 @@ export async function runWorkflowWorker(
       ? { ...saved, history: '[]' }
       : { team_id: payload.teamId, member_id: name, name, role: '', history: '[]', last_message: null, last_result: null, status: 'idle', created_at: 0, updated_at: 0 };
   };
+  const roleOf = (name: string): string => storeMod.loadTeamMember(payload.teamId, name)?.role ?? '';
   const opts = { teamId: payload.teamId, title: payload.title };
   const stages = payload.stages;
   const runOpts = env.runOpts;
@@ -240,6 +262,7 @@ export async function runWorkflowWorker(
   // 防错挂:checkpoint 与本次提交的 team/title 不一致 → 丢弃旧断点从头跑
   const done: WorkflowCheckpoint['doneStages'] =
     cp && cp.workflowId === opts.teamId && cp.title === opts.title ? cp.doneStages.slice() : [];
+  const meta = getTeamMeta(opts.teamId);
 
   // WorkflowState 只做 UI 展示(实时卡);持久化断点独立走 checkpoint 列
   const state: WorkflowState = {
@@ -247,23 +270,43 @@ export async function runWorkflowWorker(
     stages: stages.map((s, i) => ({
       label: s.label,
       status: (i < done.length ? 'done' : i === done.length ? 'running' : 'pending') as 'pending' | 'running' | 'done' | 'failed',
-      members: s.members.map((m) => ({ name: m.name, role: '', status: 'pending' as const })),
+      members: s.members.map((m) => ({ name: m.name, role: roleOf(m.name), status: 'pending' as const })),
     })),
     activeStage: Math.min(done.length, stages.length - 1),
     status: 'running',
     usd: 0,
+    ...(meta ? { domain: meta.domain, template: meta.template, budgetUsd: meta.budget.maxUsd } : {}),
   };
-  const emitState = (): void => onEvent({ type: 'workflow', state: JSON.parse(JSON.stringify(state)) });
+  // 团队进化 4:团队卡实时带成本/评审轮次/交付物数(来自 team-meta 运行统计)
+  const syncStats = (): void => {
+    const st = getTeamStats(opts.teamId);
+    state.usd = Number(st.usd.toFixed(6));
+    state.reviewRounds = st.reviewRounds;
+    state.deliverables = st.deliverables;
+  };
+  const emitState = (): void => { syncStats(); onEvent({ type: 'workflow', state: JSON.parse(JSON.stringify(state)) }); };
   const layers = topoOrder(stages);
   const answersByLabel = new Map<string, Record<string, string>>();
   for (const d of done) answersByLabel.set(d.label, d.answers);
 
-  for (const layer of layers) {
+  // 团队进化 4:团队级预算耗尽 → 停止后续阶段(编排层早停;成员 runMember 内也会拒绝执行)
+  let stoppedReason: string | null = null;
+  outer: for (const layer of layers) {
     // 跳过已完成阶段(断点续跑)
     const todo = layer.filter((l) => !answersByLabel.has(l));
     if (!todo.length) continue;
     if (signal.aborted) throw new Error('已取消');
     for (const label of todo) {
+      const budgetStop = teamBudgetStopReason(opts.teamId);
+      if (budgetStop) {
+        stoppedReason = budgetStop;
+        const bi = stages.findIndex((s) => s.label === label);
+        state.activeStage = bi;
+        state.stages[bi].status = 'failed';
+        onEvent({ type: 'status', note: `[workflow] 团队预算耗尽,停止后续阶段: ${budgetStop}` });
+        emitState();
+        break outer;
+      }
       const stage = stages.find((s) => s.label === label)!;
       state.activeStage = stages.findIndex((s) => s.label === label);
       const stState = state.stages[state.activeStage];
@@ -310,12 +353,67 @@ export async function runWorkflowWorker(
         }
       }
 
+      // 团队进化 4:评审打回循环 —— reviewer 输出 VERDICT: CHANGES_REQUESTED → 评审意见回灌 authors 修订 → reviewers 复审,
+      // 最多 maxRounds 轮;轮次用尽仍未通过 → 阶段 failed(评审未通过)。
+      const rv = normalizeReview(stage.review, stage.members.map((m) => m.name));
+      let reviewRounds = 0;
+      let reviewOutcome: 'pass' | 'exhausted' | undefined;
+      if (rv) {
+        const getAns = (n: string): string | undefined => answers[n];
+        let verdicts = collectReviewVerdicts(rv.reviewers, getAns);
+        let decision = reviewDecision({ changes: verdicts.changes, revisedRounds: 0, maxRounds: rv.maxRounds });
+        while (decision === 'revise') {
+          reviewRounds++;
+          addTeamReviewRound(opts.teamId);
+          onEvent({ type: 'status', note: `[workflow] 阶段「${stage.label}」评审打回(第 ${reviewRounds} 轮),作者修订: ${rv.authors.join(',')}` });
+          const revRes = await runMembersParallel({
+            members: rv.authors.map((n) => memberOf(n)),
+            message: buildRevisionPrompt({ round: reviewRounds, comments: verdicts.changes }),
+            runOpts: { ...runOpts, signal },
+          });
+          for (const n of rv.authors) {
+            const a = revRes.get(n)?.answer?.trim();
+            if (a) { answers[n] = a; statuses[n] = 'done'; }
+          }
+          const reRes = await runMembersParallel({
+            members: rv.reviewers.map((n) => memberOf(n)),
+            message: buildReReviewPrompt({ round: reviewRounds, revised: rv.authors.map((n) => ({ name: n, answer: (answers[n] ?? '').slice(0, 1200) })) }),
+            runOpts: { ...runOpts, signal },
+          });
+          for (const n of rv.reviewers) {
+            const a = reRes.get(n)?.answer?.trim();
+            if (a) { answers[n] = a; statuses[n] = 'done'; }
+          }
+          verdicts = collectReviewVerdicts(rv.reviewers, getAns);
+          decision = reviewDecision({ changes: verdicts.changes, revisedRounds: reviewRounds, maxRounds: rv.maxRounds });
+        }
+        reviewOutcome = decision === 'exhausted' ? 'exhausted' : 'pass';
+        // 作者修订后的版本回写它最早出现的前序阶段(最终汇总里"实现"阶段展示修订后内容)
+        for (const n of rv.authors) {
+          if (!answers[n]) continue;
+          for (let pi = 0; pi < stages.length; pi++) {
+            const prevStage = stages[pi];
+            if (prevStage.label === label) break;
+            if (answersByLabel.has(prevStage.label) && prevStage.members.some((m) => m.name === n)) {
+              answersByLabel.get(prevStage.label)![n] = answers[n];
+              const pm = state.stages[pi]?.members.find((m) => m.name === n);
+              if (pm) pm.summary = answers[n].slice(0, 300);
+              break;
+            }
+          }
+        }
+      }
+
       stState.members = stage.members.map((m) => ({
-        name: m.name, role: '',
+        name: m.name, role: roleOf(m.name),
         status: (statuses[m.name] ?? 'failed') as 'done' | 'failed',
         summary: (answers[m.name] ?? '').slice(0, 300),
       }));
-      stState.status = Object.values(statuses).every((s) => s === 'done') ? 'done' : 'failed';
+      if (reviewRounds > 0) stState.reviewRounds = reviewRounds;
+      if (reviewOutcome) stState.reviewStatus = reviewOutcome;
+      stState.status = reviewOutcome === 'exhausted'
+        ? 'failed'
+        : (Object.values(statuses).every((s) => s === 'done') ? 'done' : 'failed');
       emitState();
       answersByLabel.set(label, answers);
       // 每阶段完成即落 checkpoint(整体覆写;crash 后 resume 跳过已完成阶段)
@@ -326,15 +424,63 @@ export async function runWorkflowWorker(
     }
   }
 
-  state.status = state.stages.some((s) => s.status === 'failed') ? 'failed' : 'done';
+  state.status = stoppedReason || state.stages.some((s) => s.status === 'failed') ? 'failed' : 'done';
+  if (stoppedReason) state.stoppedReason = stoppedReason;
+  // 团队进化 4:交付物统一收集(黑板 artifacts → 落盘 <cwd>/.kinetaios/deliverables/team-xxx/)
+  const deliv = collectTeamDeliverables(opts.teamId, { cwd: runOpts.cwd, write: true });
+  setTeamDeliverableCount(opts.teamId, deliv.items.length);
   emitState();
-  // 汇总输出(与 tools.ts 同步版同格式)
-  const parts: string[] = [`# 工作流「${opts.title}」完成`];
-  for (let i = 0; i < stages.length; i++) {
-    parts.push(`## 阶段 ${i + 1}:${stages[i].label}`);
-    for (const m of stages[i].members) parts.push(`### ${m.name}\n${answersByLabel.get(stages[i].label)?.[m.name] ?? '(无回答)'}\n`);
+  // 汇总输出(与 tools.ts 同步版同格式:阶段产出 + 团队执行摘要)
+  return {
+    result: {
+      text: buildWorkflowSummaryText({
+        teamId: opts.teamId,
+        title: opts.title,
+        stages,
+        answersByLabel,
+        stoppedReason,
+        cwd: runOpts.cwd,
+        deliverables: deliv,
+      }),
+    },
+  };
+}
+
+export interface WorkflowSummaryArgs {
+  teamId: string;
+  title: string;
+  stages: Array<{ label: string; members: Array<{ name: string }> }>;
+  answersByLabel: Map<string, Record<string, string>>;
+  stoppedReason?: string | null;
+  cwd: string;
+  deliverables: ReturnType<typeof collectTeamDeliverables>;
+}
+
+/**
+ * workflow 收尾文本(同步 workflow_run 与后台 workflow-job 共用):
+ * 阶段产出全文 + 团队执行摘要(模板/成本/预算/评审打回/待合回改动/交付物清单)。
+ */
+export function buildWorkflowSummaryText(args: WorkflowSummaryArgs): string {
+  const parts: string[] = [`# 工作流「${args.title}」完成`];
+  if (args.stoppedReason) parts.push(`> ⚠ 团队预算耗尽,已停止后续阶段: ${args.stoppedReason}`);
+  for (let i = 0; i < args.stages.length; i++) {
+    const st = args.stages[i];
+    parts.push(`## 阶段 ${i + 1}:${st.label}`);
+    for (const m of st.members) parts.push(`### ${m.name}\n${args.answersByLabel.get(st.label)?.[m.name] ?? '(无回答)'}\n`);
   }
-  return { result: { text: parts.join('\n') } };
+  const meta = getTeamMeta(args.teamId);
+  const stats = getTeamStats(args.teamId);
+  const wt = teamWorktreesSummary(args.teamId);
+  const lines: string[] = ['', '---', '# 团队执行摘要'];
+  lines.push(`- 模板/领域: ${meta ? `${meta.template} / ${meta.domain}` : '(自定义团队)'}`);
+  lines.push(
+    `- 团队成本: $${stats.usd.toFixed(4)}${meta?.budget.maxUsd ? ` / 预算上限 $${meta.budget.maxUsd}` : ''} · tokens ${stats.tokens} · 成员执行 ${stats.memberRuns} 次` +
+    (stats.reviewRounds ? ` · 评审打回 ${stats.reviewRounds} 轮` : ''),
+  );
+  if (wt.length) lines.push(`- 待合回改动(team_diff / team_merge): ${wt.join('; ')}`);
+  lines.push(`- 交付物: ${formatDeliverablesSummary(args.deliverables, { cwd: args.cwd, maxItems: 12 })}`);
+  parts.push(...lines);
+  return parts.join('\n');
 }
 
 /**

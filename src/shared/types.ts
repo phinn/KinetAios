@@ -843,6 +843,10 @@ export interface WorkflowStage {
   label: string;           // 阶段名,如 "并行事实核查"
   status: 'pending' | 'running' | 'done' | 'failed';
   members: WorkflowMember[];
+  /** 团队进化 4:评审打回轮次(阶段声明了 review 且实际发生过打回) */
+  reviewRounds?: number;
+  /** 团队进化 4:评审结论(pass=通过或未打回;exhausted=打回轮次用尽仍未通过) */
+  reviewStatus?: 'pass' | 'exhausted';
 }
 
 export interface WorkflowState {
@@ -851,7 +855,14 @@ export interface WorkflowState {
   stages: WorkflowStage[];
   activeStage: number;     // 当前(或最后完成的)阶段索引
   status: 'running' | 'done' | 'failed' | 'cancelled';
-  usd: number;             // 累计成本(阶段汇总)
+  usd: number;             // 累计成本(团队运行统计)
+  /** 团队进化 4:团队卡展示字段(来自 team-meta / 运行统计;老事件可缺省) */
+  domain?: string;
+  template?: string;
+  budgetUsd?: number;
+  reviewRounds?: number;
+  deliverables?: number;
+  stoppedReason?: string;
 }
 
 /** 远程 Agent 事件 —— 当本机 MCP Server 被远程调用 run_agent 时,转发到 dashboard UI。 */

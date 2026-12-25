@@ -120,6 +120,16 @@ export function mergeMemberWorktree(teamId: string, memberName: string): { ok: b
   return r;
 }
 
+/** 团队全部成员 worktree 改动的一行摘要(给收尾汇总/团队卡):['backend +12/-3(2 文件)', ...];无改动 → []。 */
+export function teamWorktreesSummary(teamId: string): string[] {
+  const out: string[] = [];
+  for (const e of listTeamWorktrees(teamId)) {
+    const d = diffMemberWorktree(teamId, e.memberName);
+    if (d && d.files.length) out.push(`${e.memberName} +${d.added}/-${d.deleted}(${d.files.length} 文件)`);
+  }
+  return out;
+}
+
 /** 清理某团队的全部成员 worktree(team_close 调用)。返回清理数量。 */
 export function cleanupTeamWorktrees(teamId: string): number {
   let n = 0;
