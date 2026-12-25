@@ -709,7 +709,10 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
     // 工具执行:同轮里只读工具(readOnly)并发,写工具串行。结果按原序回填(tool_call_id 配对)。
     // textOnly:该模型已被实测拒收图片(图片模态 400 自愈后置位)→ 截图不再进上下文,
     // 只给文字回执(路径+md5),agent 可 read_file 查图。防"下回合再截→再 400"死循环。
-    const batchResults = await runToolBatch(completion.toolCalls, curTools, ctx, signal, onEvent, opts.policy?.truncateThreshold ?? 8000, textOnlyModel, snapshot.apiProtocol);
+    // OPT-8: 工具输出配额随当前模型窗口伸缩(解析失败传 0 = 保持静态配额,不阻断工具执行)
+    let toolWindow = 0;
+    try { toolWindow = contextWindowFor(snapshot.model); } catch { toolWindow = 0; }
+    const batchResults = await runToolBatch(completion.toolCalls, curTools, ctx, signal, onEvent, opts.policy?.truncateThreshold ?? 8000, textOnlyModel, snapshot.apiProtocol, toolWindow);
     messages.push(...batchResults);
     // 轮间分隔:中间轮(content + tool_calls)的过渡叙述与下一轮正文之间补空行,防止多轮 content
     // 无缝首尾相连糊成一坨(2026-10-30 用户截图实锤)。只在下轮前发一次,done 轮不吃(保尾格式)。
@@ -2067,6 +2070,8 @@ async function runToolBatch(
   textOnlyModel = false,
   // P1-5: 协议名 → 校准后的 token/char 系数,用于把按工具 token 配额折算成字符上限。
   proto?: string,
+  // OPT-8: 当前模型上下文窗口 → 工具 token 配额随窗口伸缩(未传/0 = 静态配额)。
+  contextWindow?: number,
 ): Promise<ChatMsg[]> {
   const results: ChatMsg[] = [];
   const coef = coefFor(proto);
@@ -2102,8 +2107,8 @@ async function runToolBatch(
           const tel = toolTelemetryOf(result); // 埋点:成败 + 错误分类(基于原始 result,截图伪装/截断不影响)
           const shot = parseScreenshotResult(result);
           // P1-5: 统一 token 预算层 —— 按工具配额反推字符上限(策略包字符阈值兜底),超预算才截断/落盘。
-          const quota = toolCharBudget(c.name, coef, truncateThreshold);
-          const stats = shot ? undefined : toolOutputStats(result, c.name, coef, truncateThreshold);
+          const quota = toolCharBudget(c.name, coef, truncateThreshold, contextWindow);
+          const stats = shot ? undefined : toolOutputStats(result, c.name, coef, truncateThreshold, contextWindow);
           // 工具输出溢出落盘: 发给模型前截断,全文先落盘,模型可 grep_tool_output 回捞(见 tool-spill.ts)
           const spillFile = shot ? null : spillToolOutput(ctx.convId ?? '', c.name, result, { thresholdChars: quota.charCap });
           // textOnlyModel:base64 不能给模型(拒图)→ forModel 只留文字回执,截断走 textPart
@@ -2146,8 +2151,8 @@ async function runToolBatch(
       const shot = parseScreenshotResult(result);
       const tel = toolTelemetryOf(result);
       // P1-5: 写工具同样走统一 token 预算层(此前绕过 spill 且只有字符阈值)。
-      const quota = toolCharBudget(call.name, coef, truncateThreshold);
-      const stats = shot ? undefined : toolOutputStats(result, call.name, coef, truncateThreshold);
+      const quota = toolCharBudget(call.name, coef, truncateThreshold, contextWindow);
+      const stats = shot ? undefined : toolOutputStats(result, call.name, coef, truncateThreshold, contextWindow);
       const spillFile = shot ? null : spillToolOutput(ctx.convId ?? '', call.name, result, { thresholdChars: quota.charCap });
       const forModel0 = truncateForModel(result, truncateThreshold, quota.budgetTokens, proto);
       const forModel = spillFile ? `${forModel0}${spillNote(result.length, spillFile)}` : forModel0;
