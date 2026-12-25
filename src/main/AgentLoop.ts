@@ -485,6 +485,17 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
   const RELAY_TURNS = 30;      // 每跳 +30 轮
   let relayJumps = 0;
   let cap = maxTurns;
+  // OPT-9: 「取一条排队打断注入 messages」抽成可重复调用的闭包 —— 除了轮首检查,还在真正发起
+  // 模型请求前再查一次(对标 codex #70124: late steering input before continuation request):
+  // 主动压缩/折叠准备期间(含压缩那次 LLM 调用)迟到的打断,不该等下一轮才看到,
+  // 更不该在已过时的上下文上白开一次马上被中断的请求。一次只取一条(FIFO,与 steer.ts 约定一致)。
+  const injectPendingSteer = (): boolean => {
+    const s = ctx.convId ? pullSteer(ctx.convId) : null;
+    if (!s) return false;
+    messages.push(steerMessage(s));
+    onEvent({ type: 'status', text: '⚡ 已插入用户打断,模型将在下一轮看到' });
+    return true;
+  };
   for (let i = 0; ; i++) {
     if (i >= cap) {
       if (!capFromUserCeiling || userMax <= 0 || signal.aborted || relayJumps >= RELAY_MAX_JUMPS) break; // 真耗尽 → 下方 wrapUp
@@ -508,11 +519,7 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
     // 不带 _transient:打断是真实用户输入,随返回值写回 directHistory,后续轮次持续可见。
     // 注入发生在轮边界(上轮 tool results 之后),assistant(tool_calls)→tool→user 对
     // OpenAI/Anthropic 协议均合法;若上次以 user 结尾(如连续注入),追加第二条 user 也合法。
-    const steer = ctx.convId ? pullSteer(ctx.convId) : null;
-    if (steer) {
-      messages.push(steerMessage(steer));
-      onEvent({ type: 'status', text: '⚡ 已插入用户打断,模型将在下一轮看到' });
-    }
+    injectPendingSteer();
     let completion: Completion;
     try {
       // 主动 compaction:fold(microcompact)之前,若 turn 内上下文估算已超主动触发线,
@@ -539,6 +546,9 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
           }
         }
       }
+      // OPT-9: 发起本次模型请求前再查一次排队打断(压缩/折叠准备期间迟到的 steer 也随本请求带上,
+      // 对标 codex #70124)。必须在 foldOldToolResults 之前 push,折叠视图才包含这条 user 消息。
+      injectPendingSteer();
       // turn 内折叠:超阈值时折叠旧工具结果为摘要行(仅本次调用的视图,messages 原数组不动)。
       // 对标 Claude Code microcompact — 单 turn 长跑不再 O(N²) 重发全量工具结果。
       const { view, folded, savedTokens } = foldOldToolResults(messages, snapshot.apiProtocol, foldOpts);

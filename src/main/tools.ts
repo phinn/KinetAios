@@ -1871,7 +1871,7 @@ const recallMemory: Tool = {
 // MARK: grep / glob / edit_file —— 代码导航与精确编辑
 
 // P2-2: walkFiles 已移入 file-snapshot.ts(per-cwd 文件快照 + 模糊匹配 + 最近修改优先),这里只复用。
-import { getFileSnapshot, globFiles, invalidateFileSnapshot } from './file-snapshot';
+import { getFileSnapshotInfo, globFiles, invalidateFileSnapshot } from './file-snapshot';
 
 // glob → regex 逻辑已提取到 shared/glob.ts,两处(tools.ts + watcher.ts)共用一份。
 import { globToRegex } from '../shared/glob';
@@ -1897,7 +1897,11 @@ const grep: Tool = {
       return `非法正则: ${pattern}`;
     }
     const filter = args.glob ? globToRegex(String(args.glob)) : null;
-    const files = await getFileSnapshot(ctx.cwd, { limit: 2000 }); // P2-2: 复用 per-cwd 文件快照(不再每次全量重扫)
+    // P2-2: 复用 per-cwd 文件快照(不再每次全量重扫)
+    // OPT-9: 快照被上限截断 / 命中数封顶时不再静默 —— 结果里明确提示「只搜索了前 N 个文件」。
+    const GREP_SNAPSHOT_LIMIT = 2000;
+    const snapInfo = await getFileSnapshotInfo(ctx.cwd, { limit: GREP_SNAPSHOT_LIMIT });
+    const files = snapInfo.files;
     const candidates: GrepHit[] = [];
     let capped = false;
     for (const f of files) {
@@ -1918,10 +1922,18 @@ const grep: Tool = {
       }
       if (capped) break;
     }
-    if (!candidates.length) return `无匹配「${pattern}」`;
+    const notes: string[] = [];
+    if (snapInfo.truncated) {
+      notes.push(`[快照截断] 只搜索了前 ${files.length} 个文件(文件快照上限 ${GREP_SNAPSHOT_LIMIT}),仓库文件更多,更深的文件未纳入搜索 —— 结果可能不完整,「无匹配」不等于仓库里没有。可加 glob 过滤(如 *.ts)缩小范围,或用 shell grep 指定子目录。`);
+    }
+    if (capped) {
+      notes.push(`[命中截断] 匹配已达 ${candidates.length} 条即停止扫描,后面文件的命中未统计;建议收紧 pattern 或加 glob 过滤。`);
+    }
+    const tailNote = notes.length ? `\n\n${notes.join('\n')}` : '';
+    if (!candidates.length) return `无匹配「${pattern}」${tailNote}`;
     // 相关性重排(大小写精确/词边界/源码目录优先,同文件限 8 条):命中太多时先看最可能的那批。
     const ranked = rankGrepHits(candidates, pattern, { max: 200, perFile: 8 });
-    const out = `命中 ${candidates.length}${capped ? '+' : ''} 条(按相关性排序):\n${ranked.map((h) => `${h.file}:${h.line}: ${h.text}`).join('\n')}`;
+    const out = `命中 ${candidates.length}${capped ? '+' : ''} 条(按相关性排序):\n${ranked.map((h) => `${h.file}:${h.line}: ${h.text}`).join('\n')}${tailNote}`;
     // 隐私闸:grep 结果含匹配行原文,可能带出 .env/密钥文件内容,出网前过闸。
     const blocked = await privacyGate(out);
     return blocked ?? out;
@@ -1976,14 +1988,18 @@ const glob: Tool = {
     // P2-2: 走 per-cwd 文件快照 → 精确 glob → 无通配符且无命中时模糊匹配兜底;
     // 匹配超 200 条时按相关度 + 最近修改优先排序后截断(旧实现按 BFS 顺序硬截)。
     const res = await globFiles(ctx.cwd, pat);
-    if (!res.matched.length) return `无匹配「${pat}」`;
+    // OPT-9: 快照本身被上限截断(仓库文件 > 快照上限)时明确提示,别让「没匹配到」被误读成「仓库里没有」。
+    const snapNote = res.snapshotTruncated
+      ? `\n\n[快照截断] 文件快照只含前 ${res.snapshotLimit} 个文件(仓库文件更多),更深的文件未纳入匹配 —— 结果可能不完整。可对子目录/更精确模式再试,或用 shell find 查找。`
+      : '';
+    if (!res.matched.length) return `无匹配「${pat}」${snapNote}`;
     if (res.fuzzy) {
-      return `未精确匹配「${pat}」,按模糊搜索给出最相近的 ${res.matched.length} 个(相关度/最近修改优先):\n${res.matched.join('\n')}`;
+      return `未精确匹配「${pat}」,按模糊搜索给出最相近的 ${res.matched.length} 个(相关度/最近修改优先):\n${res.matched.join('\n')}${snapNote}`;
     }
     if (res.truncated) {
-      return `共 ${res.total} 个匹配(按相关性与最近修改排序,显示前 ${res.matched.length} 个):\n${res.matched.join('\n')}`;
+      return `共 ${res.total} 个匹配(按相关性与最近修改排序,显示前 ${res.matched.length} 个):\n${res.matched.join('\n')}${snapNote}`;
     }
-    return res.matched.join('\n');
+    return res.matched.join('\n') + snapNote;
   },
 };
 

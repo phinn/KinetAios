@@ -8,6 +8,8 @@
 //     src/services/authService.ts);
 //   - 精确匹配 > 200 条时按「相关度 + 最近修改优先」排序后截断,并告知总匹配数;
 //   - grep 的候选文件集合复用同一份快照(limit 更小 → 取快照前缀)。
+//   - OPT-9: 快照/遍历被上限截断时把 truncated 带出来(不静默),grep/glob 在结果里明确提示
+//     「只扫描/只匹配了前 N 个文件」,避免把「仓库太大没扫全」误报成「无匹配」。
 // 纯 Node(fs/path),不依赖 electron,便于单测。
 
 import fs from 'node:fs';
@@ -28,18 +30,29 @@ export interface FileSnapshot {
   builtAt: number;
   limit: number;
   files: string[]; // 绝对路径
+  /** OPT-9: 构建时是否因 limit 截断(仓库文件数 > limit) */
+  truncated: boolean;
 }
 
 const snapshots = new Map<string, FileSnapshot>();
 
+export interface WalkFilesResult {
+  files: string[];
+  /** 是否还有未收集的文件(超过 limit 被截断) */
+  truncated: boolean;
+}
+
 /**
  * 目录优先 BFS 遍历(目录层永不截断,只在文件层收满 limit)。
  * 2026-11-06 修复保留:原 DFS 遇 limit 即停,根目录散文件会把配额吃完、还没进子目录 → 大仓库 glob 假性「无匹配」。
+ * OPT-9: 返回 truncated 标记(超 limit 被截断),供上层显式提示。
  */
-export async function walkFiles(root: string, limit: number): Promise<string[]> {
+export async function walkFilesEx(root: string, limit: number): Promise<WalkFilesResult> {
   const out: string[] = [];
+  let truncated = false;
   const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
-  while (queue.length > 0 && out.length < limit) {
+  while (queue.length > 0) {
+    if (out.length >= limit) { truncated = true; break; } // 队列里还有目录没扫 → 截断
     const { dir, depth } = queue.shift()!;
     if (depth > 8) continue;
     let ents: fs.Dirent[];
@@ -57,27 +70,44 @@ export async function walkFiles(root: string, limit: number): Promise<string[]> 
         if (!SKIP_DIRS.has(ent.name)) subdirs.push(full);
       } else if (ent.isFile()) {
         if (out.length < limit) out.push(full);
+        else truncated = true; // 本层还有文件没放进配额 → 截断
       }
     }
     if (out.length < limit) {
       for (const d of subdirs) queue.push({ dir: d, depth: depth + 1 });
+    } else if (subdirs.length) {
+      truncated = true; // 配额用满,子目录再没机会进入 → 截断
     }
   }
-  return out;
+  return { files: out, truncated };
+}
+
+/** 兼容旧调用方:只要文件列表(不关心是否截断用 walkFilesEx)。 */
+export async function walkFiles(root: string, limit: number): Promise<string[]> {
+  return (await walkFilesEx(root, limit)).files;
 }
 
 function rootMtime(cwd: string): number | null {
   try { return fs.statSync(cwd).mtimeMs; } catch { return null; }
 }
 
+export interface FileSnapshotInfo {
+  files: string[];
+  /** OPT-9: 视图是否不完整(快照构建时被截断,或本次 limit 切片丢了后面文件) */
+  truncated: boolean;
+  /** 实际返回/纳入搜索的文件数上限 */
+  limit: number;
+}
+
 /**
- * 取某 cwd 的文件快照(绝对路径数组)。
+ * 取某 cwd 的文件快照 + 截断可见性(OPT-9)。
  * 失效条件:TTL 到期 / root 目录 mtime 变化 / 之前以更小 limit 构建 / force。
+ * truncated = 快照构建时被上限截断 || 本次请求的 limit 小于快照里已有文件数(切片丢掉了后面的)。
  */
-export async function getFileSnapshot(
+export async function getFileSnapshotInfo(
   cwd: string,
   opts?: { limit?: number; maxAgeMs?: number; force?: boolean },
-): Promise<string[]> {
+): Promise<FileSnapshotInfo> {
   const key = path.resolve(cwd);
   const limit = Math.max(1, Math.floor(opts?.limit ?? FILE_SNAPSHOT_DEFAULT_LIMIT));
   const maxAge = opts?.maxAgeMs ?? FILE_SNAPSHOT_TTL_MS;
@@ -89,12 +119,13 @@ export async function getFileSnapshot(
       // 刷新 LRU 顺序
       snapshots.delete(key);
       snapshots.set(key, hit);
-      return hit.files.length > limit ? hit.files.slice(0, limit) : hit.files;
+      const sliced = hit.files.length > limit;
+      return { files: sliced ? hit.files.slice(0, limit) : hit.files, truncated: hit.truncated || sliced, limit };
     }
   }
   const mt = rootMtime(key);
-  const files = mt === null ? [] : await walkFiles(key, limit);
-  const snap: FileSnapshot = { cwd: key, rootMtimeMs: mt ?? 0, builtAt: now, limit, files };
+  const walked: WalkFilesResult = mt === null ? { files: [], truncated: false } : await walkFilesEx(key, limit);
+  const snap: FileSnapshot = { cwd: key, rootMtimeMs: mt ?? 0, builtAt: now, limit, files: walked.files, truncated: walked.truncated };
   snapshots.set(key, snap);
   // LRU 淘汰最旧
   while (snapshots.size > FILE_SNAPSHOT_MAX_CWDS) {
@@ -102,7 +133,18 @@ export async function getFileSnapshot(
     if (oldest === undefined || oldest === key) break;
     snapshots.delete(oldest);
   }
-  return files;
+  return { files: walked.files, truncated: walked.truncated, limit };
+}
+
+/**
+ * 取某 cwd 的文件快照(绝对路径数组)。
+ * 失效条件:TTL 到期 / root 目录 mtime 变化 / 之前以更小 limit 构建 / force。
+ */
+export async function getFileSnapshot(
+  cwd: string,
+  opts?: { limit?: number; maxAgeMs?: number; force?: boolean },
+): Promise<string[]> {
+  return (await getFileSnapshotInfo(cwd, opts)).files;
 }
 
 /** 主动失效(watcher 文件变更 / 写工具落盘 / 测试)。不传 cwd 清空全部。 */
@@ -255,6 +297,10 @@ export interface GlobFilesResult {
   total: number;     // 匹配总数(截断前)
   truncated: boolean; // 是否因超限被截断
   fuzzy: boolean;    // 是否为模糊兜底结果
+  /** OPT-9: 文件快照本身是否被上限截断(仓库文件 > 快照上限) → 结果可能不完整 */
+  snapshotTruncated: boolean;
+  /** OPT-9: 本次匹配所基于的快照文件数上限 */
+  snapshotLimit: number;
 }
 
 /**
@@ -267,10 +313,14 @@ export async function globFiles(
   opts?: { limit?: number; snapshotLimit?: number },
 ): Promise<GlobFilesResult> {
   const limit = opts?.limit && opts.limit > 0 ? opts.limit : GLOB_RESULT_LIMIT;
-  const files = await getFileSnapshot(cwd, { limit: opts?.snapshotLimit ?? FILE_SNAPSHOT_DEFAULT_LIMIT });
+  const snapshotLimit = opts?.snapshotLimit ?? FILE_SNAPSHOT_DEFAULT_LIMIT;
+  const info = await getFileSnapshotInfo(cwd, { limit: snapshotLimit });
+  const files = info.files;
+  const snapshotTruncated = info.truncated;
   const rels = files.map((f) => path.relative(cwd, f).split(path.sep).join('/'));
   const pat = String(pattern ?? '').trim();
-  if (!pat) return { matched: [], total: 0, truncated: false, fuzzy: false };
+  const empty: GlobFilesResult = { matched: [], total: 0, truncated: false, fuzzy: false, snapshotTruncated, snapshotLimit };
+  if (!pat) return empty;
   const hasWildcard = /[*?[\]{}]/.test(pat);
   const re = globToRegex(pat);
   let matched = rels.filter((r) => re.test(r));
@@ -279,16 +329,16 @@ export async function globFiles(
     const mtimes = await statMtimes(cwd, rels, 1500);
     const hits = fuzzyFindFiles(rels, pat, { limit, mtimes });
     if (hits.length) {
-      return { matched: hits, total: hits.length, truncated: hits.length >= limit, fuzzy: true };
+      return { matched: hits, total: hits.length, truncated: hits.length >= limit, fuzzy: true, snapshotTruncated, snapshotLimit };
     }
-    return { matched: [], total: 0, truncated: false, fuzzy: false };
+    return empty;
   }
-  if (!matched.length) return { matched: [], total: 0, truncated: false, fuzzy: false };
+  if (!matched.length) return empty;
   const total = matched.length;
   if (total > limit) {
     const mtimes = await statMtimes(cwd, matched.slice(0, 3000));
     matched = rankGlobMatches(matched, pat, { limit, mtimes });
-    return { matched, total, truncated: true, fuzzy: false };
+    return { matched, total, truncated: true, fuzzy: false, snapshotTruncated, snapshotLimit };
   }
-  return { matched: matched.slice(0, limit), total, truncated: false, fuzzy: false };
+  return { matched: matched.slice(0, limit), total, truncated: false, fuzzy: false, snapshotTruncated, snapshotLimit };
 }
