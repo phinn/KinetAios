@@ -563,6 +563,8 @@ export type AppSettings = {
   voiceAutoSend: boolean;
   /** 根据任务自动加载 Skills:开 → system 注入目录 + 模型可用 load_skill 工具按需拉正文;关 → 仅手动 /name 生效 */
   autoLoadSkills: boolean;
+  /** P2-3: 按需工具检索 — 开(默认):核心工具常驻,扩展工具(MCP/插件/低频内置)经 tool_search/tool_help 按需启用;关:全量工具直接暴露 */
+  lazyToolLoading: boolean;
   /** 紧凑模式:hover 才显示 turn 元信息行(耗时/token/费用),默认常驻 */
   compactMeta: boolean;
   /** 侧栏频道速览 tooltip:hover 任务条目弹出全景浮层;关闭则不弹(默认开) */

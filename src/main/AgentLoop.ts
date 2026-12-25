@@ -10,6 +10,7 @@ import { getSettings, snapshot as settingsSnapshot } from './settings';
 import { contextWindowFor } from './model-caps';
 import { pullSteer, steerMessage } from './steer';
 import { runPreToolUseHooks, runPostToolUseHooks } from './hooks';
+import { planToolset, mergeDynamicTools } from './tool-catalog';
 // shell 命令的只读判定(与 main.ts 的 confirm 白名单同源)—— 用来识别「探查」调用
 import { isReadOnlyCommand } from './shell-readonly';
 import fs from 'node:fs';
@@ -248,6 +249,8 @@ export interface RunOpts {
   // 不传 → 用 resolveEnginePolicy(EngineKind, contextMode) 的解析结果。
   // hifi 预算:hifiContextBudget 设置经 resolveEnginePolicy 的 hifiBudget 参数进入策略包(2026-09 接线)。
   policy?: EngineContextPolicy;
+  // P2-3: 按需工具检索(核心常驻 + 扩展工具经 tool_search/tool_help 按需启用)。缺省读 settings.lazyToolLoading。
+  lazyTools?: boolean;
   // 瞬时错误(限流/网络/5xx)退避重试的延迟(ms),按尝试次数(1-based)取值。
   // 缺省指数退避 1s/2s/4s(上限 8s)。测试可传 () => 0 跳过真实等待。
   retryBackoffMs?: (attempt: number) => number;
@@ -368,6 +371,12 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
     hooks.beforeLoop(holder);
     curTools = holder.tools;
   }
+  // P2-3: 工具目录预算 —— 扩展工具(MCP/插件/低频内置)收进目录,只常驻核心工具 + tool_search/tool_help;
+  // 模型调到 tool_search/tool_help 后,被启用的工具在下一轮并入 curTools(defs 与 execute 同步生效)。
+  const toolPlan = planToolset(curTools, {
+    lazy: typeof opts.lazyTools === 'boolean' ? opts.lazyTools : getSettings().lazyToolLoading !== false,
+  });
+  curTools = toolPlan.tools;
   // reactive trim 预算:从策略包取(覆盖硬编码 15K)。hifi 模式策略 trimBudget 已翻倍,不用再读 hifiContextBudget。
   const trimBudget = opts.policy?.trimBudget ?? 15_000;
   // 折叠光标(2026-11 缓存审计):turn 内折叠边界只前进不后退 —— 只有破触发线才补折,
@@ -490,6 +499,8 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
       hooks.onTurnStart(i + 1, holder);
       curTools = holder.tools;
     }
+    // P2-3: 上一轮 tool_search / tool_help 启用的扩展工具并入本轮工具集(断供挂点之后合并,不会被覆盖丢失)
+    if (toolPlan.lazy) curTools = mergeDynamicTools(curTools, toolPlan.dynamicTools());
     const defs: ToolDef[] = curTools.map(toolDef);
     // ── 用户打断(Steer)注入点:每轮 LLM 调用前检查缓冲 ──
     // UI ⌘Enter → TaskManager.interrupt() 写缓冲 → 这里取走,作为 user 消息注入当前上下文。

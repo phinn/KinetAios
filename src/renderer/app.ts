@@ -7189,6 +7189,8 @@ async function showSettings() {
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-voice-auto" ${s.voiceAutoSend ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-voice-auto">${tr('settings.voiceAutoSend')}</label></div>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-auto-skills" ${s.autoLoadSkills ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-auto-skills">${tr('settings.autoLoadSkills')}</label></div>
         <div class="field-desc">${tr('settings.autoLoadSkills.desc')}</div>
+        <div class="field-cb"><span class="switch"><input type="checkbox" id="s-lazy-tools" ${s.lazyToolLoading !== false ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-lazy-tools">${tr('settings.lazyTools')}</label></div>
+        <div class="field-desc">${tr('settings.lazyTools.desc')}</div>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-compact-meta" ${s.compactMeta ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-compact-meta">${tr('settings.compactMeta')}</label></div>
         <div class="field-desc">${tr('settings.compactMeta.desc')}</div>
         <div class="field-cb"><span class="switch"><input type="checkbox" id="s-conv-peek" ${s.convPeekTip !== false ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span><label for="s-conv-peek">${tr('settings.convPeekTip')}</label></div>
@@ -8875,6 +8877,7 @@ function readSettingsForm(): AppSettings {
     })(),
     voiceAutoSend: (document.getElementById('s-voice-auto') as HTMLInputElement).checked,
     autoLoadSkills: (document.getElementById('s-auto-skills') as HTMLInputElement).checked,
+    lazyToolLoading: (document.getElementById('s-lazy-tools') as HTMLInputElement)?.checked !== false,
     compactMeta: (document.getElementById('s-compact-meta') as HTMLInputElement)?.checked ?? current?.compactMeta === true,
     convPeekTip: (document.getElementById('s-conv-peek') as HTMLInputElement)?.checked ?? current?.convPeekTip !== false,
     v3DeepBackground: (() => {
