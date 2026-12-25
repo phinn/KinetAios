@@ -11,6 +11,9 @@
 //   - 启用后的工具由 AgentLoop 在下一轮并入 curTools(defs 与 execute 都可见);
 //   - 阈值:扩展工具 ≥ 6 个且估算 schema ≥ 2500 token 才启用懒加载(小工具集保持原样,行为不变);
 //   - 提供 estimateToolTokens / planToolset().stats 便于量化「工具表 token 占比」。
+//   - OPT-6(对标 codex #70114/#68728):tool_search 的结果 schema 也走 token 预算 —— 按排名装填,
+//     装不下的命中「跳过但不占结果位」,继续尝试后面的候选;只有真正展开的工具才激活(按激活顺序追加,
+//     不改变已有工具顺序,减少 prompt 前缀抖动)。
 // 纯函数 + 纯 Node(无 electron),便于单测。
 
 import type { Tool } from './tools';
@@ -160,6 +163,43 @@ export function catalogSummaryLine(catalog: ToolCatalog): string {
   return `可检索的扩展工具共 ${catalog.extended.length} 个(按组):\n- ${parts.join('\n- ')}`;
 }
 
+/** OPT-6: tool_search 单次返回的 schema token 总预算(按排名装填) */
+export const TOOL_SEARCH_SCHEMA_BUDGET_TOKENS = 3000;
+
+export interface PackedSearchResult {
+  hits: ToolSearchHit[];
+  /** 因 schema 预算装不下而跳过的命中数(不占结果位,不算激活) */
+  skipped: number;
+}
+
+/**
+ * OPT-6: 按排名装填 tool_search 结果 —— 逐个估算完整 schema 的 token,累加不超过预算;
+ * 装不下的候选直接跳过且不占结果位(继续看后面的候选);排名第一的候选无论多大都保留
+ * (总得能查到东西),只是它会独占预算。
+ */
+export function packSearchHits(
+  hits: ToolSearchHit[],
+  limit: number,
+  budgetTokens = TOOL_SEARCH_SCHEMA_BUDGET_TOKENS,
+): PackedSearchResult {
+  const cap = Math.max(1, Math.floor(limit));
+  const budget = Math.max(1, Math.floor(budgetTokens));
+  const picked: ToolSearchHit[] = [];
+  let used = 0;
+  let skipped = 0;
+  for (const h of hits) {
+    if (picked.length >= cap) break;
+    const cost = estimateToolTokens([h.tool]);
+    if (picked.length > 0 && used + cost > budget) {
+      skipped++;
+      continue;
+    }
+    picked.push(h);
+    used += cost;
+  }
+  return { hits: picked, skipped };
+}
+
 /** 构造 tool_search / tool_help 两个检索工具(闭包持有 catalog 与激活回调)。 */
 export function createToolRetrievalTools(catalog: ToolCatalog, activate: (name: string) => void): Tool[] {
   const toolSearch: Tool = {
@@ -180,13 +220,21 @@ export function createToolRetrievalTools(catalog: ToolCatalog, activate: (name: 
     async run(args: Record<string, unknown>) {
       const q = String(args.query ?? '').trim();
       if (!q) return `请提供检索关键词。\n${catalogSummaryLine(catalog)}`;
-      const limit = Number(args.limit) > 0 ? Number(args.limit) : 6;
-      const hits = searchTools(q, catalog, { limit });
-      if (!hits.length) {
+      const limit = Number(args.limit) > 0 ? Math.min(20, Math.floor(Number(args.limit))) : 6;
+      // OPT-6: 先多取候选(最多 20),再按排名 + schema token 预算装填 —— 防止排前面的巨型 schema
+      // 把后面的好结果挤掉或一次灌爆上下文。
+      const candidates = searchTools(q, catalog, { limit: Math.min(20, Math.max(limit * 3, limit)) });
+      if (!candidates.length) {
         return `未找到与「${q}」匹配的扩展工具。\n${catalogSummaryLine(catalog)}`;
       }
+      const { hits, skipped } = packSearchHits(candidates, limit);
       for (const h of hits) activate(h.tool.name);
-      return `已启用 ${hits.length} 个工具(下一步可直接调用):\n\n${hits.map((h) => formatToolSchema(h.tool)).join('\n\n')}`;
+      const usedTokens = estimateToolTokens(hits.map((h) => h.tool));
+      let out = `已启用 ${hits.length} 个工具(下一步可直接调用;schema 约 ${usedTokens} tokens,预算 ${TOOL_SEARCH_SCHEMA_BUDGET_TOKENS}):\n\n${hits.map((h) => formatToolSchema(h.tool)).join('\n\n')}`;
+      if (skipped > 0) {
+        out += `\n\n另有 ${skipped} 个命中因 schema 预算未展开:可缩小关键词再搜,或用 tool_help(name) 单独查看。`;
+      }
+      return out;
     },
   };
 
@@ -288,7 +336,11 @@ export function planToolset(tools: Tool[], opts?: { lazy?: boolean }): ToolsetPl
   };
 }
 
-/** 合并动态激活的工具(按 name 去重,保持已有顺序)。 */
+/**
+ * 合并动态激活的工具(按 name 去重,保持已有顺序)。
+ * OPT-6: 只追加、不重排 —— 已激活工具顺序稳定(与 #68728 一致的「顺序不变则声明可复用」),
+ * 工具声明每轮只在新增激活时才变化,不会因合并而抖动。
+ */
 export function mergeDynamicTools(base: Tool[], extra: Tool[]): Tool[] {
   if (!extra.length) return base;
   const have = new Set(base.map((t) => t.name));
