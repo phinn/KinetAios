@@ -3,6 +3,7 @@
 import type { ChatMsg, ConfigSnapshot, EmbedSnapshot } from '../shared/types';
 import { getSettings, snapshot } from './settings';
 import { withTrace } from './trace';
+import { embedCached } from './embed-cache';
 import { resolveModelCaps } from './model-caps';
 import { app } from 'electron';
 import * as fs from 'node:fs';
@@ -333,21 +334,25 @@ export async function embed(texts: string[], snap: ConfigSnapshot, signal?: Abor
       throw new Error('Anthropic 协议不支持 embeddings,请在设置中配置独立的 Embedding 接口');
     }
   }
-  const resp = await fetch(`${baseURL}/embeddings`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${esnap.apiKey || 'ollama'}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ model: esnap.model, input: texts }),
-    signal: signal ?? AbortSignal.timeout(30_000),
+  // OPT-2: 同 (endpoint, model, text) 命中缓存不再发 HTTP;同批重复文本只请求一次。
+  const cacheKey = (t: string): string => `${baseURL}|${esnap.model}|${t}`;
+  return embedCached(texts, cacheKey, async (missing) => {
+    const resp = await fetch(`${baseURL}/embeddings`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${esnap.apiKey || 'ollama'}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ model: esnap.model, input: missing }),
+      signal: signal ?? AbortSignal.timeout(30_000),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`embeddings HTTP ${resp.status}: ${txt.slice(0, 200)}`);
+    }
+    const json = (await resp.json()) as { data: Array<{ embedding: number[] }> };
+    return json.data.map((d) => d.embedding);
   });
-  if (!resp.ok) {
-    const txt = await resp.text().catch(() => '');
-    throw new Error(`embeddings HTTP ${resp.status}: ${txt.slice(0, 200)}`);
-  }
-  const json = (await resp.json()) as { data: Array<{ embedding: number[] }> };
-  return json.data.map((d) => d.embedding);
 }
 
 // MARK: cost — rough USD price table. Same logic as Swift AgentLoop.priceUSD.

@@ -1198,6 +1198,7 @@ export function projectGoal(convId: string): GoalProjection {
 }
 
 export function deleteConversation(id: string): void {
+  bumpEmbeddingGen();
   // 事务保证原子性 —— 崩溃不会留孤儿 turns
   db.transaction(() => {
     stmt('DELETE FROM turns WHERE conv_id=?;').run(id);
@@ -1577,6 +1578,7 @@ export function searchMemoryTriples(q: string, limit = 10, restrictConvId?: stri
 // / 2nd incident (2026-11-11): prefilter cut per-pair cost, not the quadratic — at 45K
 // memories the full scan burned ~2min @83% CPU again. Cap the working set to newest N.
 export async function dedupMemories(threshold = 0.65, cap = 3000): Promise<number> {
+  bumpEmbeddingGen();
   // 2026-09 修复(保留新值):修前 ASC 排序 → 相似对删后者留最旧,用户改偏好后旧记忆永远存活。
   // 改 DESC(最新在前):i 是更新者,相似对删 b(更旧)→ 记忆系统偏向最新信息。
   const all = db.prepare(`SELECT id, content, created_at FROM memories WHERE kind IS NULL OR kind != 'rule' ORDER BY created_at DESC LIMIT ?;`).all(cap) as Array<{
@@ -2188,6 +2190,7 @@ export function clearV2State(convId: string): void {
 }
 
 export function updateMemory(id: string, content: string): void {
+  bumpEmbeddingGen();
   db.prepare('UPDATE memories SET content=? WHERE id=?;').run(content, id);
   // content 变了 → 删旧 embedding;memory-update IPC handler 会同步重建新 embedding。
   if (hasTable('memory_embeddings')) db.prepare('DELETE FROM memory_embeddings WHERE memory_id=?;').run(id);
@@ -2200,6 +2203,7 @@ export function getMemoryKind(id: string): string | null {
 }
 
 export function deleteMemory(id: string): void {  // 级联清理孤儿数据(embeddings + meta)——没有外键约束,手动删。
+  bumpEmbeddingGen();
   // 事务保证原子性。
   db.transaction(() => {
     db.prepare('DELETE FROM memories WHERE id=?;').run(id);
@@ -2323,33 +2327,69 @@ export interface MemoryEmbeddingRow {
   memoryId: string;
   content: string;
   vec: Float32Array;
+  /** OPT-2: 预计算 L2 范数(缓存构建时算一次,cosine 不再每轮重算两遍范数) */
+  norm: number;
   // 记忆归属会话 id(null = 全局)。注入时用于解析"来自哪个项目",防跨项目语境串台。
   conversationId: string | null;
 }
+
+// OPT-2: 向量读取缓存。
+// 现状痛点:每轮注入前 listMemoryEmbeddings 都要全表 JOIN memories 取 content + 重新包 Float32Array,
+// 18k 条记忆时每轮毫秒级到十毫秒级纯浪费,且 cosine 每次连范数一起重算(2× 乘加)。
+// 缓存策略:单进程内只有一个写入方,所有写路径(setMemoryEmbedding/deleteMemoryEmbedding/
+// deleteConversation/dedupMemories/updateMemory/deleteMemory/decayMemories/pruneLowImportanceMemories)
+// 调 bumpEmbeddingGen() 失效;读取走整体缓存 + 按会话过滤(与旧 SQL 的 restrict 条件逐字等价)。
+let embeddingCache: { gen: number; rows: MemoryEmbeddingRow[] } | null = null;
+let embeddingGen = 0;
+let embeddingCacheBuilds = 0;
+export function bumpEmbeddingGen(): void {
+  embeddingGen++;
+}
+/** 测试/诊断:清缓存并统计重建次数 */
+export function invalidateMemoryEmbeddingCache(): void {
+  embeddingGen++;
+  embeddingCache = null;
+}
+export function memoryEmbeddingCacheBuilds(): number {
+  return embeddingCacheBuilds;
+}
+
 export function setMemoryEmbedding(memoryId: string, vec: number[], model: string): void {
   const buf = Buffer.from(new Float32Array(vec).buffer);
   db.prepare('INSERT OR REPLACE INTO memory_embeddings(memory_id, vec, model, created_at) VALUES(?,?,?,?);')
     .run(memoryId, buf, model, Date.now());
+  bumpEmbeddingGen();
 }
 export function deleteMemoryEmbedding(memoryId: string): void {
   if (hasTable('memory_embeddings')) db.prepare('DELETE FROM memory_embeddings WHERE memory_id=?;').run(memoryId);
+  bumpEmbeddingGen();
 }
+
+function buildEmbeddingRows(raw: Array<{ memoryId: string; vec: Uint8Array; content: string; conversation_id: string | null }>): MemoryEmbeddingRow[] {
+  return raw.map((r) => {
+    // 拷贝出独立 Float32Array:缓存不能引用驱动返回的临时 buffer(语句重置后失效)
+    const view = new Float32Array(r.vec.buffer, r.vec.byteOffset, r.vec.byteLength / 4);
+    const vec = new Float32Array(view);
+    let sq = 0;
+    for (let i = 0; i < vec.length; i++) sq += vec[i] * vec[i];
+    return { memoryId: r.memoryId, content: r.content, conversationId: r.conversation_id, vec, norm: Math.sqrt(sq) };
+  });
+}
+
 export function listMemoryEmbeddings(restrictConvId?: string): MemoryEmbeddingRow[] {
   // restrictConvId:只取本会话产生的记忆或无归属的全局记忆(跨项目记忆关闭时)。
   // rule 除外:规则走铁律区常驻注入,混进检索结果只会重复占位(与 scoredMemories/searchMemories 同规则)。
-  const rows = restrictConvId
-    ? db.prepare(
-        `SELECT e.memory_id AS memoryId, e.vec AS vec, m.content AS content, m.conversation_id AS conversation_id FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id WHERE (m.conversation_id IS NULL OR m.conversation_id = ?) AND (m.kind IS NULL OR m.kind != 'rule');`,
-      ).all(restrictConvId) as Array<{ memoryId: string; vec: Uint8Array; content: string; conversation_id: string | null }>
-    : db.prepare(
-        `SELECT e.memory_id AS memoryId, e.vec AS vec, m.content AS content, m.conversation_id AS conversation_id FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id WHERE m.kind IS NULL OR m.kind != 'rule';`,
-      ).all() as Array<{ memoryId: string; vec: Uint8Array; content: string; conversation_id: string | null }>;
-  return rows.map((r) => ({
-    memoryId: r.memoryId,
-    content: r.content,
-    vec: new Float32Array(r.vec.buffer, r.vec.byteOffset, r.vec.byteLength / 4),
-    conversationId: r.conversation_id,
-  }));
+  if (!embeddingCache || embeddingCache.gen !== embeddingGen) {
+    const raw = db.prepare(
+      `SELECT e.memory_id AS memoryId, e.vec AS vec, m.content AS content, m.conversation_id AS conversation_id FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id WHERE m.kind IS NULL OR m.kind != 'rule';`,
+    ).all() as Array<{ memoryId: string; vec: Uint8Array; content: string; conversation_id: string | null }>;
+    embeddingCache = { gen: embeddingGen, rows: buildEmbeddingRows(raw) };
+    embeddingCacheBuilds++;
+  }
+  const rows = embeddingCache.rows;
+  if (!restrictConvId) return rows.slice();
+  // 与旧 SQL 完全等价:(conversation_id IS NULL OR conversation_id = ?)
+  return rows.filter((r) => r.conversationId === null || r.conversationId === restrictConvId);
 }
 // cosine similarity,两个向量必须同维度。ponytail: 暴力 O(n),记忆规模(~几百条)够用。
 export function cosine(a: Float32Array, b: Float32Array): number {
@@ -2363,6 +2403,21 @@ export function cosine(a: Float32Array, b: Float32Array): number {
   }
   if (na === 0 || nb === 0) return 0;
   return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/** OPT-2: 预计算范数版 cosine(配合 MemoryEmbeddingRow.norm;维度不匹配/零向量返回 0) */
+export function cosinePre(a: Float32Array, aNorm: number, b: Float32Array, bNorm?: number): number {
+  if (a.length !== b.length || a.length === 0) return 0;
+  let dot = 0;
+  for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+  let nb = bNorm;
+  if (nb === undefined) {
+    let s = 0;
+    for (let i = 0; i < b.length; i++) s += b[i] * b[i];
+    nb = Math.sqrt(s);
+  }
+  if (aNorm === 0 || nb === 0) return 0;
+  return dot / (aNorm * nb);
 }
 
 // MARK: pipelines — 跨引擎编排流水线持久化
@@ -2664,7 +2719,8 @@ function decayThreshold(importance: number): number {
   if (importance <= 3) return 0.2;    // 噪声加速清除
   return 0.1;                         // 默认档(与旧版一致)
 }
-export function decayMemories(nowMs = Date.now()): number {  const now = nowMs;
+export function decayMemories(nowMs = Date.now()): number {  bumpEmbeddingGen();
+  const now = nowMs;
   const dayMs = 86400_000;
   const hasEmbed = hasTable('memory_embeddings');
   const hasMeta = hasTable('memory_meta');
@@ -2709,6 +2765,7 @@ export function decayMemories(nowMs = Date.now()): number {  const now = nowMs;
 // P1: 删除 importance ≤ threshold 且从未被 recall 命中(use_count = 0)的低价值记忆。
 // 防止大量噪声记忆(临时路径、一次性数据)堆积。
 export function pruneLowImportanceMemories(threshold = 2): number {
+  bumpEmbeddingGen();
   // 找到 importance 低 + 从未被 recall 的记忆
   const candidates = db.prepare(`
     SELECT m.id FROM memories m

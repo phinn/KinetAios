@@ -53,11 +53,16 @@ export async function recallMemories(opts: {
         const qVecArr = await embed([query]);
         if (qVecArr[0]?.length) {
           const qVec = new Float32Array(qVecArr[0]);
+          // OPT-2: query 范数只算一次;行向量范数由 store 缓存预计算(cosinePre),每轮不再重算 2×范数
+          let qsq = 0;
+          for (let i = 0; i < qVec.length; i++) qsq += qVec[i] * qVec[i];
+          const qNorm = Math.sqrt(qsq);
           // 宽召回 top-30(score>0.2),修前会话模式完全没有这一步
           // (listMemoryEmbeddings 不带 kind,rule 若有 embedding 也会出现在这 ——
           //  稍后 candidateIds 处统一过滤,不在排序池内即不会入选)
           const candidates = embedRows
-            .map((r) => ({ memoryId: r.memoryId, content: r.content, conversationId: r.conversationId, score: store.cosine(qVec, r.vec) }))
+            .filter((r) => r.vec.length === qVec.length) // 换过 embedding 模型的历史向量维度不符,直接跳过
+            .map((r) => ({ memoryId: r.memoryId, content: r.content, conversationId: r.conversationId, score: store.cosinePre(qVec, qNorm, r.vec, r.norm) }))
             .filter((r) => r.score > 0.2)
             .sort((a, b) => b.score - a.score)
             .slice(0, 30);
