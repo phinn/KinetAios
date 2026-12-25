@@ -1470,6 +1470,11 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
           // 工具级遥测(2026-11):失败分类 + 一行摘要 —— 「哪个工具失败」之外还能按原因聚合错误率
           errorKind: ev.errorKind,
           errorSummary: ev.errorSummary,
+          // P1-5: 工具输出预算观测(rawBytes/rawTokens/budgetTokens/spilled)随事件落库,OTLP 直接读
+          rawBytes: ev.rawBytes,
+          rawTokens: ev.rawTokens,
+          budgetTokens: ev.budgetTokens,
+          spilled: ev.spilled,
         });
         break;
       case 'cost': {

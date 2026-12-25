@@ -22,6 +22,7 @@ const SPILL_SLIM_CONTENT = 500;
 
 // ── 工具输出溢出落盘(context-mode 式,2026-10)──
 import { spillToolOutput } from './tool-spill';
+import { charCapForTokens, truncateByCharCap, toolCharBudget, toolOutputStats } from './tool-budget';
 
 
 // ── 删前全文备份(spill to file,2026-10-15)──
@@ -695,7 +696,7 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
     // 工具执行:同轮里只读工具(readOnly)并发,写工具串行。结果按原序回填(tool_call_id 配对)。
     // textOnly:该模型已被实测拒收图片(图片模态 400 自愈后置位)→ 截图不再进上下文,
     // 只给文字回执(路径+md5),agent 可 read_file 查图。防"下回合再截→再 400"死循环。
-    const batchResults = await runToolBatch(completion.toolCalls, curTools, ctx, signal, onEvent, opts.policy?.truncateThreshold ?? 8000, textOnlyModel);
+    const batchResults = await runToolBatch(completion.toolCalls, curTools, ctx, signal, onEvent, opts.policy?.truncateThreshold ?? 8000, textOnlyModel, snapshot.apiProtocol);
     messages.push(...batchResults);
     // 轮间分隔:中间轮(content + tool_calls)的过渡叙述与下一轮正文之间补空行,防止多轮 content
     // 无缝首尾相连糊成一坨(2026-10-30 用户截图实锤)。只在下轮前发一次,done 轮不吃(保尾格式)。
@@ -1524,6 +1525,10 @@ export function newFoldCursor(): FoldCursor {
   return { folded: new Set() };
 }
 
+// P1-5: 折叠摘要行保留头/截图文本头的 token 预算
+export const FOLD_HEAD_TOKENS = 150;
+export const FOLD_IMAGE_HEAD_TOKENS = 60;
+
 export function foldOldToolResults(
   msgs: ChatMsg[],
   proto?: string,
@@ -1564,6 +1569,9 @@ export function foldOldToolResults(
   const imageExempt = new Set(imageMsgIdx.slice(-FOLD_KEEP_RECENT_IMAGES));
   const c = coefFor(proto);
   const tokOf = (m: ChatMsg): number => Math.floor(estMsgChars(m) * c) + 20;
+  // P1-5: 折叠摘要行的保留头按 token 计(150 token;默认系数 0.75 时 = 旧 200 字符,随校准伸缩)
+  const foldHeadChars = Math.max(40, Math.floor(FOLD_HEAD_TOKENS / c));
+  const foldImgHeadChars = Math.max(20, Math.floor(FOLD_IMAGE_HEAD_TOKENS / c));
   // tool_call_id → 调用签名。一次建表取代旧版逐条 msgs.find 的 O(n²)
   // (长跑 turn 里 n 可达数千,旧版每步折叠都要扫一遍全表)。
   const callById = new Map<string, { name: string; arguments: string }>();
@@ -1578,14 +1586,14 @@ export function foldOldToolResults(
     const tc = m.tool_call_id ? callById.get(m.tool_call_id) : undefined;
     const tgt = tc ? foldTargetOf(tc.name, tc.arguments) : '';
     if (typeof m.content === 'string') {
-      const head = m.content.slice(0, 200).replace(/\s+/g, ' ').trim();
-      return { ...m, content: `[已折叠 ${tc?.name ?? 'tool'}${tgt ? ` ${tgt}` : ''}] ${head}${m.content.length > 200 ? '…' : ''}${FOLD_RESUME_HINT}` };
+      const head = m.content.slice(0, foldHeadChars).replace(/\s+/g, ' ').trim();
+      return { ...m, content: `[已折叠 ${tc?.name ?? 'tool'}${tgt ? ` ${tgt}` : ''}] ${head}${m.content.length > foldHeadChars ? '…' : ''}${FOLD_RESUME_HINT}` };
     }
     // 多模态截图消息:保留 text part(截图说明/几何信息),image part 换占位文本。
     // 折叠后 content 退化为纯字符串 —— 协议合法(tool 消息 content 可为 string),图片即被回收。
     const parts = m.content as ContentPart[];
     const textPart = parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ');
-    const head = textPart.slice(0, 80).replace(/\s+/g, ' ').trim();
+    const head = textPart.slice(0, foldImgHeadChars).replace(/\s+/g, ' ').trim();
     return { ...m, content: `[已折叠 ${tc?.name ?? 'screenshot'}${tgt ? ` ${tgt}` : ''}] ${head}…${FOLD_IMAGE_PLACEHOLDER}` };
   };
   // 候选(时间正序 = 从最旧开始)。最近 N 张截图豁免,不进候选。
@@ -1775,6 +1783,9 @@ async function consolidateSummaries(
     : joined;
 }
 
+// P1-5: 压缩摘要的 transcript 输入预算(token;旧版 24K 字符 ≈ 18K token @0.75)
+export const MAX_TRANSCRIPT_TOKENS = 18_000;
+
 export async function compactHistory(
   msgs: ChatMsg[],
   budget: number,
@@ -1852,10 +1863,11 @@ export async function compactHistory(
     const transcript = head
       .map((m) => `[${m.role === 'tool' ? '工具结果' : m.role}] ${summarizeSafeText(m)}`)
       .join('\n');
-    // 截断到 24K 字符(旧版 12K → 16K → 24K),在行边界截(避免截在消息中间导致摘要 LLM 看到半截)。
+    // 截断到 18K token(P1-5: 由字符改 token 计;默认系数 0.75 时 ≈ 24K 字符,随模型校准伸缩),
+    // 在行边界截(避免截在消息中间导致摘要 LLM 看到半截)。
     // 提高是因为结构化摘要需要更多原始材料才能准确提取规格/文件路径/命令;
-    // 图片已在上一步压成 [图片 …],这里 24K 基本全是有效文字。
-    const MAX_TRANSCRIPT = 24_000;
+    // 图片已在上一步压成 [图片 …],这里基本全是有效文字。
+    const MAX_TRANSCRIPT = Math.max(4000, Math.floor(MAX_TRANSCRIPT_TOKENS / coefFor(snap.apiProtocol)));
     let trimmed = transcript;
     if (transcript.length > MAX_TRANSCRIPT) {
       const cut = transcript.slice(0, MAX_TRANSCRIPT);
@@ -1940,8 +1952,11 @@ async function runToolBatch(
   // 置位后截图结果不再组装 image_url content part,只留文字回执 —— "防"代"治",
   // 彻底终结"自愈 1 次→下回合新截图→再 400→计数耗尽→回合死"的连环死循环。
   textOnlyModel = false,
+  // P1-5: 协议名 → 校准后的 token/char 系数,用于把按工具 token 配额折算成字符上限。
+  proto?: string,
 ): Promise<ChatMsg[]> {
   const results: ChatMsg[] = [];
+  const coef = coefFor(proto);
   // (2026-10-30)不再发「执行 X」status:tool_start 卡片(spinner+工具名+计时)已承接全部表达,
   // 两者同帧出现=流式区「卡片+状态行」双报同一工具名。Claude/Codex 的 status(重试/requesting)
   // 与卡片不重叠,不受影响。token 到达时 applyEvent 清 statusNote 的路径保留,兜住其他 status。
@@ -1973,14 +1988,17 @@ async function runToolBatch(
           const dur = Date.now() - t0;
           const tel = toolTelemetryOf(result); // 埋点:成败 + 错误分类(基于原始 result,截图伪装/截断不影响)
           const shot = parseScreenshotResult(result);
+          // P1-5: 统一 token 预算层 —— 按工具配额反推字符上限(策略包字符阈值兜底),超预算才截断/落盘。
+          const quota = toolCharBudget(c.name, coef, truncateThreshold);
+          const stats = shot ? undefined : toolOutputStats(result, c.name, coef, truncateThreshold);
           // 工具输出溢出落盘: 发给模型前截断,全文先落盘,模型可 grep_tool_output 回捞(见 tool-spill.ts)
-          const spillFile = shot ? null : spillToolOutput(ctx.convId ?? '', c.name, result);
+          const spillFile = shot ? null : spillToolOutput(ctx.convId ?? '', c.name, result, { thresholdChars: quota.charCap });
           // textOnlyModel:base64 不能给模型(拒图)→ forModel 只留文字回执,截断走 textPart
-          const forModel0 = shot ? (textOnlyModel ? truncateForModel(`${shot.textPart}\n[当前模型为纯文本模态:图片未随请求发送,截图文件已保存,可用 read_file 读取路径/md5]`, truncateThreshold) : result) : truncateForModel(result, truncateThreshold);
-          const forModel = spillFile ? `${forModel0}\n\n[工具输出全文 ${result.length} 字符已落盘: ${spillFile}。被截断丢失的中段可用 grep_tool_output(pattern=…, file=此路径) 回捞]` : forModel0;
+          const forModel0 = shot ? (textOnlyModel ? truncateForModel(`${shot.textPart}\n[当前模型为纯文本模态:图片未随请求发送,截图文件已保存,可用 read_file 读取路径/md5]`, truncateThreshold) : result) : truncateForModel(result, truncateThreshold, quota.budgetTokens, proto);
+          const forModel = spillFile ? `${forModel0}${spillNote(result.length, spillFile)}` : forModel0;
           const uiResult = shot ? (textOnlyModel ? '📷 截屏成功 (当前模型纯文本,图片已落盘,回执文字已交给模型)' : '📷 截屏成功 (图片已发送给模型)') : truncateForModel(result, STEP_RESULT_UI_LIMIT);
           // images: 截图 base64 随事件下发(仅内存/广播;saveTurn 持久化时剥离)
-          onEvent({ type: 'tool', name: c.name, args: c.arguments, result: uiResult, durationMs: dur, outcome: tel.outcome, errorKind: tel.errorKind, errorSummary: tel.errorSummary, startId: c.id, images: shot ? [shot.b64] : undefined }); // UI 不显示 base64 原文
+          onEvent({ type: 'tool', name: c.name, args: c.arguments, result: uiResult, durationMs: dur, outcome: tel.outcome, errorKind: tel.errorKind, errorSummary: tel.errorSummary, startId: c.id, images: shot ? [shot.b64] : undefined, ...stats }); // UI 不显示 base64 原文
 
           // 截图结果不截断(base64 不能被截断,否则图片损坏)→ 走多模态路径
           return { c, result: forModel, dur };
@@ -2014,7 +2032,13 @@ async function runToolBatch(
       const dur = Date.now() - t0;
       const shot = parseScreenshotResult(result);
       const tel = toolTelemetryOf(result);
-      onEvent({ type: 'tool', name: call.name, args: call.arguments, result: shot ? (textOnlyModel ? '📷 截屏成功 (当前模型纯文本,图片已落盘,回执文字已交给模型)' : '📷 截屏成功 (图片已发送给模型)') : truncateForModel(result, STEP_RESULT_UI_LIMIT), durationMs: dur, outcome: tel.outcome, errorKind: tel.errorKind, errorSummary: tel.errorSummary, startId: call.id, images: shot ? [shot.b64] : undefined });
+      // P1-5: 写工具同样走统一 token 预算层(此前绕过 spill 且只有字符阈值)。
+      const quota = toolCharBudget(call.name, coef, truncateThreshold);
+      const stats = shot ? undefined : toolOutputStats(result, call.name, coef, truncateThreshold);
+      const spillFile = shot ? null : spillToolOutput(ctx.convId ?? '', call.name, result, { thresholdChars: quota.charCap });
+      const forModel0 = truncateForModel(result, truncateThreshold, quota.budgetTokens, proto);
+      const forModel = spillFile ? `${forModel0}${spillNote(result.length, spillFile)}` : forModel0;
+      onEvent({ type: 'tool', name: call.name, args: call.arguments, result: shot ? (textOnlyModel ? '📷 截屏成功 (当前模型纯文本,图片已落盘,回执文字已交给模型)' : '📷 截屏成功 (图片已发送给模型)') : truncateForModel(result, STEP_RESULT_UI_LIMIT), durationMs: dur, outcome: tel.outcome, errorKind: tel.errorKind, errorSummary: tel.errorSummary, startId: call.id, images: shot ? [shot.b64] : undefined, ...stats });
       // 截图工具(只读,但防御性处理)—— 超限降级(b64 空)当文本
       // textOnlyModel:不带 image_url,只发文字回执(含落盘路径+md5),防连环 400
       if (shot && shot.b64 && !textOnlyModel) {
@@ -2029,7 +2053,7 @@ async function runToolBatch(
       } else if (shot) {
         results.push({ role: 'tool', tool_call_id: call.id, content: truncateForModel(textOnlyModel ? `${shot.textPart}\n[当前模型为纯文本模态:图片未随请求发送,截图文件已保存,可用 read_file 读取路径/md5]` : shot.textPart || 'Screenshot captured.', truncateThreshold) });
       } else {
-        results.push({ role: 'tool', tool_call_id: call.id, content: truncateForModel(result, truncateThreshold) });
+        results.push({ role: 'tool', tool_call_id: call.id, content: forModel });
       }
       i++;
     }
@@ -2057,11 +2081,17 @@ function parseScreenshotResult(result: string): { textPart: string; b64: string 
 // / web_fetch 全页如果不截,下一轮全字面进 input → 爆 input token。模型基本只需头尾(路径/错误/概要)。
 // ponytail: 头尾按比例,中间省略号,简单粗暴;真要全文可加 follow-up 让 read_file 偏移读。
 // 阈值由调用方传入(从 ENGINE_POLICIES 解析),默认 8K = direct 的策略。
-function truncateForModel(s: string, threshold = 8000): string {
-  if (s.length <= threshold) return s;
-  const edge = Math.floor(threshold * 0.375); // 头尾各 ~37.5%,剩余 25% 留给省略号注释
-  const omitted = s.length - 2 * edge;
-  return `${s.slice(0, edge)}\n\n…[省略 ${omitted} 字符;UI 步骤详情可见完整结果]…\n\n${s.slice(-edge)}`;
+// P1-5: 传 tokenBudget(工具配额)时按校准系数反推字符上限,threshold 作为旧字符阈值兜底(取较小值)。
+function truncateForModel(s: string, threshold = 8000, tokenBudget?: number, proto?: string): string {
+  const cap = tokenBudget && tokenBudget > 0
+    ? charCapForTokens(tokenBudget, coefFor(proto), threshold)
+    : threshold;
+  return truncateByCharCap(s, cap);
+}
+
+// 工具全文落盘后的回捞提示(路径 + grep_tool_output 用法),拼在截断结果尾部。
+function spillNote(fullLen: number, spillFile: string): string {
+  return `\n\n[工具输出全文 ${fullLen} 字符已落盘: ${spillFile}。被截断丢失的中段可用 grep_tool_output(pattern=…, file=此路径) 回捞]`;
 }
 
 // Detect "context too long" from a provider error (GLMError or raw). ponytail: OpenAI-compatible

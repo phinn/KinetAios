@@ -577,7 +577,10 @@ const shell: Tool = {
     // 时间戳头:LLM 手算 epoch 窗口必错(实测 DB 查询查空→误判"没事件"),直接把当前时刻喂给它。
     const stamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
     const header = `[now: ${stamp} | epoch=${Math.floor(Date.now() / 1000)}]\n`;
-    const trimmed = header + (out.length > 20000 ? out.slice(0, 20000) + '\n…[输出过长,已截断]' : out); // 防止大输出撑爆对话上下文
+    // P1-5: 删除 shell 独立的 20000 字符硬截 —— 统一由 AgentLoop 的 token 预算层按 shell 配额(3000 token)
+    // 截断并按同阈值落盘全文(spill),避免两层口径不一致导致模型看到半截又无法按预算回捞。
+    // (UI 侧仍由 STEP_RESULT_UI_LIMIT 截断,事件存证仍由 EVENT_RESULT_CAP 截断。)
+    const trimmed = header + out;
     // 隐私闸:shell 输出同样会进对话 → 出网。开启时检测命中走 confirm(拒绝则不出网)。
     const blocked = await privacyGate(trimmed);
     if (blocked) return blocked;
@@ -4517,8 +4520,8 @@ export function customTools(): Tool[] {
           const safeKey = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           cmd = cmd.replace(new RegExp(`\\$ARG_${safeKey}`, 'g'), safeVal);
         }
-        const out = await shellExec(cmd, ctx.cwd, r.timeoutMs * 1000 || 120_000, ctx.signal);
-        return out.length > 20000 ? out.slice(0, 20000) + '\n…[输出过长,已截断]' : out;
+        // P1-5: 去掉独立 20000 字符硬截,统一交给 AgentLoop token 预算层截断/落盘。
+        return shellExec(cmd, ctx.cwd, r.timeoutMs * 1000 || 120_000, ctx.signal);
       },
     };
   });

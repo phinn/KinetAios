@@ -727,7 +727,8 @@ export type AgentEvent =
   | { type: 'token'; text: string; channel?: 'reasoning' }
   // outcome: 工具执行结果三档(2026-10 埋点,复盘 Computer Use 失败模式用)。
   // ok=业务成功;error=执行失败(抛错/参数坏/工具报错);aborted=用户中止。旧事件/CLI 引擎不带 → undefined。
-  | { type: 'tool'; name: string; args: string; result: string; durationMs?: number; startId?: string; images?: string[]; outcome?: ToolOutcome; errorKind?: ToolErrorKind; errorSummary?: string }
+  // P1-5 观测字段: rawBytes(原始字节) / rawTokens(原始估算 token) / budgetTokens(该工具配额) / spilled(是否超预算被截断)
+  | { type: 'tool'; name: string; args: string; result: string; durationMs?: number; startId?: string; images?: string[]; outcome?: ToolOutcome; errorKind?: ToolErrorKind; errorSummary?: string; rawBytes?: number; rawTokens?: number; budgetTokens?: number; spilled?: boolean }
   // 工具开始执行(runToolBatch 执行前发)→ renderer 先挂"运行中"卡片,结果到达后原位替换。
   // startId = 模型的 tool_call_id,与完成事件配对;CLI 引擎/子任务转发没有此事件(降级为旧行为)。
   | { type: 'tool_start'; name: string; args: string; startId: string }
@@ -893,7 +894,7 @@ export type Turn = {
 export type ConvEvent =
   | { type: 'user/message'; text: string }
   | { type: 'assistant/message'; text: string }
-  | { type: 'tool/call'; name: string; args: string; result: string; durationMs?: number; outcome?: ToolOutcome; errorKind?: ToolErrorKind; errorSummary?: string }
+  | { type: 'tool/call'; name: string; args: string; result: string; durationMs?: number; outcome?: ToolOutcome; errorKind?: ToolErrorKind; errorSummary?: string; rawBytes?: number; rawTokens?: number; budgetTokens?: number; spilled?: boolean; approvalWaitMs?: number }
   | { type: 'turn/error'; message: string }
   | { type: 'turn/status'; text: string } // 路由决策/引擎相位存证(路由→LEGIS、立法失败退化等):复盘"为什么走这条路"
   | { type: 'legis/compile'; nodes: number; edges: number; durationMs: number; degraded: boolean; reason?: string } // 立法编译结果存证(2026-10):成功/退化不再黑盒

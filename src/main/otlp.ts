@@ -131,9 +131,13 @@ export function buildTurnSpans(convId: string, turnId: string, allEvents: EventR
       const attrs: OtlpAttr[] = [
         sAttr('gen_ai.tool.name', String(d.name ?? 'unknown')),
         iAttr('kinetaios.tool.duration_ms', dur),
-        iAttr('kinetaios.tool.output_raw_bytes', Buffer.byteLength(result, 'utf8')),
-        bAttr('kinetaios.tool.output_spilled', looksSpilled(result)),
+        // P1-5: 优先读 tool/call 事件上的预算观测字段(rawBytes/rawTokens/budgetTokens/spilled),
+        // 老事件没有这些字段时回退到 result 文本推断(兼容历史数据)。
+        iAttr('kinetaios.tool.output_raw_bytes', typeof d.rawBytes === 'number' ? d.rawBytes : Buffer.byteLength(result, 'utf8')),
+        bAttr('kinetaios.tool.output_spilled', typeof d.spilled === 'boolean' ? d.spilled : looksSpilled(result)),
       ];
+      if (typeof d.rawTokens === 'number') attrs.push(iAttr('kinetaios.tool.output_raw_tokens', d.rawTokens));
+      if (typeof d.budgetTokens === 'number') attrs.push(iAttr('kinetaios.tool.output_budget_tokens', d.budgetTokens));
       if (typeof d.outcome === 'string') attrs.push(sAttr('kinetaios.tool.outcome', d.outcome));
       if (typeof d.errorKind === 'string') attrs.push(sAttr('kinetaios.tool.error_kind', d.errorKind));
       if (d.approvalWaitMs != null) attrs.push(iAttr('kinetaios.tool.approval_wait_ms', Number(d.approvalWaitMs) || 0));

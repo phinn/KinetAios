@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
 
-// 溢出阈值: 工具结果超过该长度才落盘(与 AgentLoop.truncateForModel 默认一致)
+// 溢出阈值: 未显式传 thresholdChars 时的默认字符阈值(兼容旧调用/脚本)
 export const TOOL_OUTPUT_SPILL_THRESHOLD = 8000;
 // 单会话最多保留文件数(防膨胀;超过删最旧)
 const MAX_FILES_PER_CONV = 40;
@@ -27,10 +27,17 @@ function spillRoot(): string {
 /**
  * 超长工具结果全文落盘,返回文件路径;未超阈值返回 null。
  * full — 工具原始全文(截断前的完整输出)。
+ * opts.thresholdChars — P1-5: 按工具 token 配额反推的字符上限(超预算即落盘);缺省用 8000。
  * Tool spill: persist full output beyond threshold, return file path (null = not spilled).
  */
-export function spillToolOutput(convId: string, toolName: string, full: string): string | null {
-  if (!convId || full.length <= TOOL_OUTPUT_SPILL_THRESHOLD) return null;
+export function spillToolOutput(
+  convId: string,
+  toolName: string,
+  full: string,
+  opts?: { thresholdChars?: number },
+): string | null {
+  const threshold = opts?.thresholdChars && opts.thresholdChars > 0 ? opts.thresholdChars : TOOL_OUTPUT_SPILL_THRESHOLD;
+  if (!convId || full.length <= threshold) return null;
   try {
     const dir = path.join(spillRoot(), convId);
     fs.mkdirSync(dir, { recursive: true });
