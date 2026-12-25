@@ -22,6 +22,7 @@ import { VISUAL_VERIFY_HINT } from './visual-verify';
 import { INTENT_LEDGER_HINT } from './intent-ledger';
 import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { getSettings, snapshot } from './settings';
+import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 import { resolveModelCaps } from './model-caps';
 import { t } from '../shared/i18n';
 import { mcp } from './mcp';
@@ -465,6 +466,8 @@ class DirectEngine implements Engine {
           convId: conv.id,
           teamId, // 黑板:成员读工具注入 + 结论自动沉淀
           crossProjectMemory: conv.crossProjectMemory === true, // 透传给 team member 的 recall(默认关)
+          // OPT-14: team member 结算事件(subagent/run)走主循环事件流 → 持久化 + OTLP subagent 指标
+          onEvent: (ev: AgentEvent) => onEvent(ev),
           onTeamEvent: (memberName: string, ev: import('../shared/types').TeamEvent) => {
             emitTeamEvent(teamId, ev);
           },
@@ -556,6 +559,13 @@ class DirectEngine implements Engine {
           : sub;
         let out: Awaited<ReturnType<typeof runAgentLoop>>;
         const subErrors: string[] = [];
+        // OPT-14: 子代理预算(默认 20 轮 / 20 万 token / $1;省略或 0 = 默认,负数 = 不设限)。
+        // 超限 → abort 子任务;结束发 subagent 事件(命名 dispatch_agent/引擎/结论/用量/耗时)→ 持久化 + OTLP。
+        const subT0 = Date.now();
+        const subLimits = resolveSubagentLimits(getSettings());
+        const subGuard = createSubagentGuard(subLimits, () => subAc.abort());
+        let subOutcome: 'done' | 'budget' | 'failed' = 'failed';
+        let subHitMaxTurns = false;
         try {
           out = await runAgentLoop({
             provider: subProvider,
@@ -566,32 +576,42 @@ class DirectEngine implements Engine {
             history: [], // P1:scope 切片已合并到 userInput,这里保持空 history
             ctx: { cwd: conv.cwd, confirm: this.confirm, convId: conv.id, crossProjectMemory: conv.crossProjectMemory === true },
             signal: subAc.signal,
-            // maxTurns 不传 → AgentLoop 读用户全局设置(0 = 无限),与主 agent 行为一致
+            // OPT-14: 子代理轮数显式封顶(此前不传 → 吃用户全局 0=无限,只靠 8 分钟超时兜底)
+            maxTurns: subagentMaxTurnsOpt(subLimits),
             onEvent: (e) => {
+              subGuard.observe(e); // 记账 token/$/工具调用,超预算 → abort
               if (e.type === 'cost') onEvent(e);
               // 子任务 tool 事件透传成主聊天流工具步骤(带 [子任务] 前缀,可展开看 args/result)。
               // Pass sub-agent tool events through as real tool steps so the chat stream can expand args/result.
               else if (e.type === 'tool') onEvent({ type: 'tool', name: `[子任务] ${e.name}`, args: e.args, result: e.result, durationMs: e.durationMs, outcome: e.outcome, errorKind: e.errorKind, errorSummary: e.errorSummary, images: e.images });
               // 错误转发:此前 error/status/done 全被吞,子任务失败时父 agent 只看到
               // "(子任务无文本输出)",根因被掩埋。error 记下来拼进返回值。
-              else if (e.type === 'error') subErrors.push(e.message);
+              else if (e.type === 'error') { subErrors.push(e.message); if (e.kind === 'maxTurns') subHitMaxTurns = true; }
+              else if (e.type === 'done' && e.reason === 'maxTurns') subHitMaxTurns = true;
             },
           });
+          const text = out
+            .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
+            .map((m) => m.content)
+            .join('\n')
+            .trim();
+          const budgetReason = subGuard.exceeded() ?? (subHitMaxTurns ? '轮数达到上限' : null);
+          subOutcome = budgetReason ? 'budget' : (subErrors.length && !text ? 'failed' : 'done');
+          if (!text) {
+            // 空输出时附上子任务的错误/预算中止原因(若有),不再让失败静默。
+            if (budgetReason) return `(子任务超出预算已中止: ${budgetReason})`;
+            return subErrors.length ? `(子任务失败: ${subErrors.join(' ; ')})` : '(子任务无文本输出)';
+          }
+          if (budgetReason) return `${text}\n\n(子任务超出预算已中止: ${budgetReason})`;
+          return subErrors.length ? `${text}\n\n(子任务过程中出现错误: ${subErrors.join(' ; ')})` : text;
         } finally {
           // M2-fix: 无论正常/异常都要清理 — runAgentLoop 抛错时 timer + listener 也会泄漏
           clearTimeout(subTimer);
           childSignal.removeEventListener('abort', onParentAbort);
+          try {
+            onEvent({ type: 'subagent', name: 'dispatch_agent', engine: 'direct', outcome: subOutcome, ...subGuard.usage(), durationMs: Date.now() - subT0 });
+          } catch { /* 结算事件失败不拖垮主流程 */ }
         }
-        const text = out
-          .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
-          .map((m) => m.content)
-          .join('\n')
-          .trim();
-        if (!text) {
-          // 空输出时附上子任务的错误(若有),不再让失败静默。
-          return subErrors.length ? `(子任务失败: ${subErrors.join(' ; ')})` : '(子任务无文本输出)';
-        }
-        return subErrors.length ? `${text}\n\n(子任务过程中出现错误: ${subErrors.join(' ; ')})` : text;
       },
     };
     // A skill invoked via /<name> rides ahead of memory so the active instruction is prominent.

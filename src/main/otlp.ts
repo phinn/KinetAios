@@ -221,6 +221,26 @@ export function buildTurnSpans(convId: string, turnId: string, allEvents: EventR
         startTimeUnixNano: nano(ev.ts), endTimeUnixNano: nano(ev.ts),
         attributes: attrs, status: { code: 0 },
       });
+    } else if (type === 'subagent/run') {
+      // OPT-14: 子代理结算(预算/用量/结果;只报数值与短名,不报正文)
+      const dur = Math.max(0, Number(d.durationMs ?? 0));
+      const outcome = String(d.outcome ?? 'done');
+      const attrs: OtlpAttr[] = [
+        sAttr('kinetaios.subagent.outcome', outcome),
+        sAttr('kinetaios.subagent.engine', String(d.engine ?? 'direct')),
+        iAttr('kinetaios.subagent.llm_calls', Number(d.llmCalls ?? 0)),
+        iAttr('kinetaios.subagent.tokens', Number(d.tokens ?? 0)),
+        dAttr('kinetaios.subagent.cost_usd', Number(d.costUSD ?? 0)),
+        iAttr('kinetaios.subagent.tool_calls', Number(d.toolCalls ?? 0)),
+        iAttr('kinetaios.subagent.duration_ms', dur),
+      ];
+      if (typeof d.name === 'string' && d.name) attrs.push(sAttr('kinetaios.subagent.name', d.name.slice(0, 80)));
+      childSpans.push({
+        traceId, spanId: spanIdOf(traceId, `subagent:${ev.seq}`), parentSpanId: rootId,
+        name: 'subagent.run', kind: 1,
+        startTimeUnixNano: nano(ev.ts - dur), endTimeUnixNano: nano(ev.ts),
+        attributes: attrs, status: { code: outcome === 'failed' ? 2 : 0 },
+      });
     } else if (type === 'turn/error') {
       hadError = true;
     } else if (type === 'team/tool') {
@@ -306,6 +326,8 @@ export type OtlpAnyPayload = OtlpPayload | OtlpMetricsPayload;
 export const DURATION_BUCKETS_MS = [50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000];
 /** token 直方图默认分桶 */
 export const TOKEN_BUCKETS = [500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000];
+// OPT-14: 子代理单次成本(USD)直方图桶
+export const SUBAGENT_COST_BUCKETS_USD = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10];
 
 function histPoint(
   values: number[],
@@ -450,6 +472,51 @@ export function buildOtlpMetricsPayload(
       unit: '1',
       gauge: { dataPoints: [{ attributes: [], startTimeUnixNano: startNano, timeUnixNano: endNano, asDouble: Number(d.usage ?? 0) }] },
     });
+  }
+
+  // 2c) 子代理结算(OPT-14 的 subagent/run 事件 → 指标):次数(按 outcome)+ token/成本分布
+  const subRuns = events.filter((e) => e.type === 'subagent/run');
+  if (subRuns.length) {
+    const runCounts = new Map<string, { attrs: OtlpAttr[]; n: number }>();
+    const tokVals: number[] = [];
+    const costVals: number[] = [];
+    const costByOutcome = new Map<string, { attrs: OtlpAttr[]; values: number[] }>();
+    for (const e of subRuns) {
+      const d = e.data as unknown as Record<string, unknown>;
+      const outcome = String(d.outcome ?? 'done');
+      const rc = runCounts.get(outcome);
+      if (rc) rc.n++;
+      else runCounts.set(outcome, { attrs: [sAttr('kinetaios.subagent.outcome', outcome)], n: 1 });
+      const tk = Number(d.tokens ?? 0);
+      const usd = Number(d.costUSD ?? 0);
+      if (tk > 0) tokVals.push(tk);
+      costVals.push(usd);
+      const cc = costByOutcome.get(outcome);
+      if (cc) cc.values.push(usd);
+      else costByOutcome.set(outcome, { attrs: [sAttr('kinetaios.subagent.outcome', outcome)], values: [usd] });
+    }
+    metrics.push({
+      name: 'kinetaios.subagent.runs',
+      description: '子代理运行次数(按 outcome:done/budget/failed)',
+      unit: '1',
+      sum: { dataPoints: [...runCounts.values()].map((ent) => ({ attributes: ent.attrs, startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(ent.n) })), aggregationTemporality: 1, isMonotonic: true },
+    });
+    if (tokVals.length) {
+      metrics.push({
+        name: 'kinetaios.subagent.tokens',
+        description: '子代理单次运行消耗 token 分布',
+        unit: '1',
+        histogram: { dataPoints: [histPoint(tokVals, [], TOKEN_BUCKETS, startNano, endNano)], aggregationTemporality: 1 },
+      });
+    }
+    if (costVals.length) {
+      metrics.push({
+        name: 'kinetaios.subagent.cost.usd',
+        description: '子代理单次运行成本(USD)分布(按 outcome)',
+        unit: 'USD',
+        histogram: { dataPoints: [...costByOutcome.values()].map((ent) => histPoint(ent.values, ent.attrs, SUBAGENT_COST_BUCKETS_USD, startNano, endNano)), aggregationTemporality: 1 },
+      });
+    }
   }
 
   // 3) 压缩事件 → 前后 token 直方图 + 事件计数(可按 fallback 看失败率)

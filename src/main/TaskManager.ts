@@ -1528,6 +1528,20 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
           sections: ev.sections,
         });
         break;
+      case 'subagent':
+        // OPT-14: 子代理结算落事件流(预算/用量/结果 → 考古 + OTLP subagent.run)
+        store.appendEvent(conv.id, t.id, {
+          type: 'subagent/run',
+          name: ev.name,
+          engine: ev.engine,
+          outcome: ev.outcome,
+          llmCalls: ev.llmCalls,
+          tokens: ev.tokens,
+          costUSD: ev.costUSD,
+          toolCalls: ev.toolCalls,
+          durationMs: ev.durationMs,
+        });
+        break;
       case 'context':
         // P2-1: 压缩事件(成功/失败回退)落事件流:考古可见「哪次压缩失败了、为什么、回退到哪个模型」。
         store.appendEvent(conv.id, t.id, {

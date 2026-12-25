@@ -508,6 +508,10 @@ export type AppSettings = {
   // installing the CLI, else the engine just errors "找不到 CLI". Direct never needs this.
   defaultEngine: EngineKind; // 新会话默认引擎(direct / directV2 / claudeCode / codex)
   subAgentModel: string;    // 子 agent (dispatch_agent) 默认模型(空 = 跟随主 agent 模型)
+  /** OPT-14: 子代理预算(dispatch_agent / team 成员);省略或 0 = 默认(20 轮 / 20 万 token / $1),负数 = 不设限 */
+  subAgentMaxTurns?: number;
+  subAgentMaxTokens?: number;
+  subAgentMaxCostUSD?: number;
   // 子任务模型路由(空/缺省 = 跟随会话模型)。四类能力可各自指定模型:
   // plan 规划 / exec 执行 / summarize 摘要 / vision 视觉验收。
   // 环境变量 KINET_MODEL_{PLAN,EXEC,SUMMARIZE,VISION} 优先级更高(临时实验不用改设置)。
@@ -752,13 +756,16 @@ export type AgentEvent =
   | { type: 'context/injected'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
   // OPT-11: 上下文账单(每次发起模型请求前发一次;把窗口拆成 system/tools/memory/summaries/toolResults/history 六节;不改 UI 状态,只进事件流/OTLP)
   | { type: 'context/ledger'; totalTokens: number; windowTokens: number; usage: number; sections: ContextLedgerSection[] }
+  // OPT-14: 子代理运行结算(dispatch_agent 结束发一次;预算/用量/结果 → 事件流 + OTLP subagent.run span)
+  | { type: 'subagent'; name?: string; engine?: string; outcome: 'done' | 'budget' | 'failed'; llmCalls: number; tokens: number; costUSD: number; toolCalls: number; durationMs: number }
   | { type: 'traj'; records: TrajRecord[] } // 轨迹:本轮模型真实看到的 messages 快照(含 system/记忆注入/压缩摘要)
   // 任务清单卡(DSH 式):引擎调 todo_write 时整表替换,renderer 渲染逐项状态卡
   | { type: 'todo'; todos: TodoItem[] }
   // Workflow(team 超集):阶段化多 agent 编排。每次状态推进整表替换(与 todo 同语义),
   // 随 turn 持久化 → 历史回放可见最终态;流式期间实时驱动聊天流内嵌工作流卡。
   | { type: 'workflow'; state: WorkflowState }
-  | { type: 'done'; handoff?: boolean }
+  // OPT-14: reason='maxTurns' = 收尾总结是在轮数耗尽后补的(子代理据此判 budget)
+  | { type: 'done'; handoff?: boolean; reason?: 'maxTurns' }
   // kind 用于下游区分失败原因(可选,缺省时按旧逻辑只看 message):
   //   'maxTurns'      — 达到轮次上限(可续跑,非致命)
   //   'transient'     — 瞬时 API 错误(限流/网络/5xx),已退避重试耗尽
@@ -972,6 +979,8 @@ export type ConvEvent =
   | { type: 'context/inject'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
   // OPT-11: 上下文账单(每轮每步一条;把窗口占用拆成六节;只含 token 数值,不含正文)
   | { type: 'context/ledger'; totalTokens: number; windowTokens: number; usage: number; sections: ContextLedgerSection[] }
+  // OPT-14: 子代理结算(dispatch_agent 每次一条;预算/用量/结果;只含数值与短名,不含正文)
+  | { type: 'subagent/run'; name?: string; engine?: string; outcome: 'done' | 'budget' | 'failed'; llmCalls: number; tokens: number; costUSD: number; toolCalls: number; durationMs: number }
   | { type: 'goal/set'; goal: string }
   | { type: 'goal/clear' }
   | { type: 'goal/complete'; rounds: number } // goal loop 检测到 [GOAL_COMPLETE]:持久存证(rounds = 实际推进的轮数)
@@ -1885,6 +1894,9 @@ export function applyEvent(conv: Conversation, ev: AgentEvent): void {
       break;
     case 'context/ledger':
       // OPT-11: 上下文账单只进事件流/OTLP,不改 UI 状态
+      break;
+    case 'subagent':
+      // OPT-14: 子代理结算只进事件流/OTLP,不改 UI 状态
       break;
     case 'sessionStarted':
       conv.engineSessionId = ev.id;

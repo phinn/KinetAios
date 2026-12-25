@@ -818,7 +818,7 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
       }
       onEvent({ type: 'status', text: `⚠️ ${t(getSettings().lang, 'al.maxTurns', { max: maxTurns })}` });
       onEvent({ type: 'traj', records: snapshotTraj(messages) });
-      onEvent({ type: 'done' });
+      onEvent({ type: 'done', reason: 'maxTurns' }); // OPT-14: 标记"收尾是轮数耗尽后补的" → 子代理计 budget
       return dropTransient(messages);
     } catch {
       /* 收尾失败 → fall through 到常规 maxTurns 报错 */

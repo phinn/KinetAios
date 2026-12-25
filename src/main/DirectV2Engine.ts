@@ -32,6 +32,7 @@ import { INTENT_LEDGER_HINT } from './intent-ledger';
 import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { codemodeTool, codemodePromptSection } from './codemode';
 import { getSettings, snapshot } from './settings';
+import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 import { resolveModelCaps } from './model-caps';
 import { withExecRoute, withPlanRoute } from './model-router';
 import { pullSteer, steerMessage } from './steer';
@@ -1327,6 +1328,8 @@ ${failedDetail || '  (无)'}
           confirm: this.confirm,
           convId: conv.id,
           crossProjectMemory: conv.crossProjectMemory === true, // 透传给 team member 的 recall(默认关)
+          // OPT-14: team member 结算事件(subagent/run)走主循环事件流 → 持久化 + OTLP subagent 指标
+          onEvent: (ev: AgentEvent) => onEvent(ev),
           onTeamEvent: (memberName: string, ev: import('../shared/types').TeamEvent) => {
             emitTeamEvent(teamId, ev);
           },
@@ -1404,6 +1407,14 @@ ${failedDetail || '  (无)'}
         // M2-fix(v1 同款):清理放 finally —— runAgentLoop/resolveSpawnHistory 抛错时
         // 不再漏 8min 定时器和挂在 parent signal 上的 listener。
         let out;
+        const subErrors: string[] = [];
+        // OPT-14: 子代理预算(默认 20 轮 / 20 万 token / $1;省略或 0 = 默认,负数 = 不设限)。
+        // 超限 → abort;结束发 subagent 事件(结算事件进 finally,异常路径也逃不掉)。
+        const subT0 = Date.now();
+        const subLimits = resolveSubagentLimits(getSettings());
+        const subGuard = createSubagentGuard(subLimits, () => subAc.abort());
+        let subOutcome: 'done' | 'budget' | 'failed' = 'failed';
+        let subHitMaxTurns = false;
         try {
           const { historyText } = await resolveSpawnHistory({
             scope: scopeResolved,
@@ -1425,23 +1436,33 @@ ${failedDetail || '  (无)'}
             history: [], // P1:scope 已合并到 userInput,保持空 history
             ctx: { cwd: conv.cwd, confirm: this.confirm, convId: conv.id, crossProjectMemory: conv.crossProjectMemory === true, sandbox: 'readOnly' as const },
             signal: subAc.signal,
-            // maxTurns 不传 → AgentLoop 读用户全局设置(0 = 无限),与主 agent 行为一致
+            // OPT-14: 子代理轮数显式封顶(此前不传 → 吃用户全局 0=无限,只靠 8 分钟超时兜底)
+            maxTurns: subagentMaxTurnsOpt(subLimits),
             onEvent: (e) => {
+              subGuard.observe(e); // 记账 token/$/工具调用,超预算 → abort
               if (e.type === 'cost') onEvent(e);
               // 子任务 tool 事件透传成主聊天流工具步骤(带 [子任务] 前缀,可展开看 args/result)。与 v1 同款。
               else if (e.type === 'tool') onEvent({ type: 'tool', name: `[子任务] ${e.name}`, args: e.args, result: e.result, durationMs: e.durationMs, outcome: e.outcome, errorKind: e.errorKind, errorSummary: e.errorSummary, images: e.images });
+              else if (e.type === 'error') { subErrors.push(e.message); if (e.kind === 'maxTurns') subHitMaxTurns = true; }
+              else if (e.type === 'done' && e.reason === 'maxTurns') subHitMaxTurns = true;
             },
           });
+          const text = out
+            .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
+            .map((m) => m.content)
+            .join('\n')
+            .trim();
+          const budgetReason = subGuard.exceeded() ?? (subHitMaxTurns ? '轮数达到上限' : null);
+          subOutcome = budgetReason ? 'budget' : (subErrors.length && !text ? 'failed' : 'done');
+          if (!text) return budgetReason ? `(子任务超出预算已中止: ${budgetReason})` : '(子任务无文本输出)';
+          return budgetReason ? `${text}\n\n(子任务超出预算已中止: ${budgetReason})` : text;
         } finally {
           clearTimeout(subTimer);
           childSignal.removeEventListener('abort', onParentAbort); // 清理 parent signal listener
+          try {
+            onEvent({ type: 'subagent', name: 'dispatch_agent', engine: 'directV2', outcome: subOutcome, ...subGuard.usage(), durationMs: Date.now() - subT0 });
+          } catch { /* 结算事件失败不拖垮主流程 */ }
         }
-        const text = out
-          .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
-          .map((m) => m.content)
-          .join('\n')
-          .trim();
-        return text || '(子任务无文本输出)';
       },
     };
   }

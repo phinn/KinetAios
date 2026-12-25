@@ -22,6 +22,8 @@ import * as store from './store';
 import { readOnlyTools } from './tools';
 import { getBoard, ensureBoard } from './blackboard';
 import { SUBAGENT_PROMPT, SUBAGENT_TIMEOUT_MS } from './engines';
+import { getSettings } from './settings';
+import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 
 const TEAM_TIMEOUT_MS = SUBAGENT_TIMEOUT_MS; // 单次 member 回答超时(与 dispatch_agent 对齐,8min)
 
@@ -52,6 +54,8 @@ export interface MemberRunOpts {
   teamId?: string;
   /** Team 事件回调(发射到 renderer) */
   onTeamEvent?: (memberName: string, ev: TeamEvent) => void;
+  /** OPT-14: 结算事件(subagent)透传给主循环事件流 → 持久化 + OTLP subagent 指标 */
+  onEvent?: (e: AgentEvent) => void;
 }
 
 /**
@@ -85,7 +89,17 @@ export async function runMember(opts: {
   let tokensOut = 0;
   let cacheRead = 0;
   let memberUsd = 0;
+  // OPT-14: member 也是子代理 —— 同一套预算(默认 20 轮 / 20 万 token / $1)与结算事件
+  const limits = resolveSubagentLimits(getSettings());
+  const guard = createSubagentGuard(limits, () => ac.abort());
+  const memberErrors: string[] = [];
+  const memberT0 = Date.now();
+  let outcome: 'done' | 'budget' | 'failed' = 'failed';
+  let hitMaxTurns = false;
   const wrappedOnEvent = (e: AgentEvent): void => {
+    guard.observe(e); // 记账 token/$/工具调用,超预算 → abort(不受是否有 UI 回调影响)
+    if (e.type === 'error') { memberErrors.push(e.message); if (e.kind === 'maxTurns') hitMaxTurns = true; }
+    else if (e.type === 'done' && e.reason === 'maxTurns') hitMaxTurns = true;
     if (!onTeamEvent) return;
     if (e.type === 'token') onTeamEvent(member.name, { type: 'memberToken', memberName: member.name, text: e.text });
     else if (e.type === 'tool') {
@@ -108,30 +122,41 @@ export async function runMember(opts: {
 
   const teamId = opts.runOpts.teamId;
   const tools = readOnlyTools({ teamId }); // 黑板读工具在 readOnlyTools 内按 teamId 注入(无全局态)
-  const out = await runAgentLoop({
-    provider,
-    tools,
-    systemPrompt: SUBAGENT_PROMPT + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
-    snapshot: snap,
-    userInput: memberPrompt,
-    history,
-    ctx: { cwd, confirm, convId, crossProjectMemory: opts.runOpts.crossProjectMemory, memberName: member.name, teamId },
-    signal: ac.signal,
-    // maxTurns 不传 → AgentLoop 读用户全局设置(0 = 无限),与主 agent 行为一致
-    onEvent: wrappedOnEvent,
-  });
+  let out: ChatMsg[];
+  let answer = '';
+  try {
+    out = await runAgentLoop({
+      provider,
+      tools,
+      systemPrompt: SUBAGENT_PROMPT + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
+      snapshot: snap,
+      userInput: memberPrompt,
+      history,
+      ctx: { cwd, confirm, convId, crossProjectMemory: opts.runOpts.crossProjectMemory, memberName: member.name, teamId },
+      signal: ac.signal,
+      // OPT-14: member 轮数显式封顶(此前不传 → 吃用户全局 0=无限)
+      maxTurns: subagentMaxTurnsOpt(limits),
+      onEvent: wrappedOnEvent,
+    });
+    answer = out
+      .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
+      .map((m) => m.content)
+      .join('\n')
+      .trim();
+    outcome = (guard.exceeded() || hitMaxTurns) ? 'budget' : (memberErrors.length && !answer ? 'failed' : 'done');
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onParentAbort); // 清理 parent signal listener
+    try {
+      opts.runOpts.onEvent?.({ type: 'subagent', name: member.name, engine: 'team', outcome, ...guard.usage(), durationMs: Date.now() - memberT0 });
+    } catch { /* 结算事件失败不拖垮主流程 */ }
+  }
 
-  clearTimeout(timer);
-  signal.removeEventListener('abort', onParentAbort); // 清理 parent signal listener
-
-  const answer = out
-    .filter((m) => m.role === 'assistant' && typeof m.content === 'string')
-    .map((m) => m.content)
-    .join('\n')
-    .trim();
-
-  // 成功结论自动沉淀黑板(后续 member 可从 system prompt 摘要/kinet_bb_read 直接取,不再重复探查)
-  depositToBoard({ teamId: opts.runOpts.teamId, from: member.name, role: member.role, answer });
+  // 成功结论自动沉淀黑板(后续 member 可从 system prompt 摘要/kinet_bb_read 直接取,不再重复探查)。
+  // 预算中止/被中断的空回答不算结论,不落黑板。
+  if (outcome !== 'budget' && answer && !answer.startsWith('[已中断')) {
+    depositToBoard({ teamId: opts.runOpts.teamId, from: member.name, role: member.role, answer });
+  }
 
   // 返回值记 real token 口径(上面 wrappedOnEvent 聚合的 API 真实用量,含缓存拆分),
   // 不再用 content.length 字符数冒充。history 侧折叠防无界膨胀:
