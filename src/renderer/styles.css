@@ -1814,6 +1814,24 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
   height: 100%; color: var(--text-dim); font-size: 1rem;
 }
 /* Team section(一个 team = 一组 member) */
+/* 团队进化 6:团队面板总览(模板目录 / 角色库 / 使用统计) */
+.team-overview { margin-bottom: 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg-side); padding: 8px 10px; }
+.team-ov-head { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; }
+.team-ov-h { font-size: var(--fs-lg); font-weight: 600; color: var(--text); }
+.team-ov-stats { margin-left: auto; font-size: var(--fs-md); color: var(--text-faint); font-family: ui-monospace, "Cascadia Code", monospace; }
+.team-ov-hint { font-size: var(--fs-sm); color: var(--text-faint); }
+.team-ov-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: var(--fs-md); color: var(--text-dim); }
+.team-ov-id { font-family: ui-monospace, "Cascadia Code", monospace; font-size: var(--fs-sm); color: var(--text-faint); min-width: 64px; }
+.team-ov-title { color: var(--text); }
+.team-ov-meta { color: var(--text-faint); font-size: var(--fs-sm); margin-left: auto; }
+.team-ov-used { font-size: var(--fs-sm); color: var(--accent); font-family: ui-monospace, "Cascadia Code", monospace; margin-left: 4px; }
+.team-ov-badge { font-size: var(--fs-sm); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-soft)); border-radius: 999px; padding: 0 6px; }
+.team-ov-issue { font-size: var(--fs-sm); color: var(--err); margin: 4px 0; }
+.team-ov-role-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 3px 0; }
+.team-ov-role-dom { font-size: var(--fs-sm); color: var(--text-faint); min-width: 34px; }
+.team-ov-role { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border-soft); background: color-mix(in srgb, var(--text) 4%, transparent); font-size: var(--fs-sm); color: var(--text-dim); }
+.team-ov-role-id { font-size: var(--fs-2xs); color: var(--text-faint); font-family: ui-monospace, "Cascadia Code", monospace; }
+.team-section-meta { padding: 4px 10px; font-size: var(--fs-md); color: var(--text-faint); border-bottom: 1px solid var(--border); font-family: ui-monospace, "Cascadia Code", monospace; }
 .team-section {
   margin-bottom: 12px; border: 1px solid var(--border); border-radius: var(--r-lg);
   overflow: hidden; background: var(--bg-side);

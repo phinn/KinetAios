@@ -10,7 +10,7 @@ import { waitFor, formatWaitResult, inferWaitKind, WAIT_KINDS, type WaitKind, ty
 import { formatPathMiss } from './did-you-mean';
 import { getRole, roleCatalogText, type RoleToolkit } from './agent-roles';
 import { resolvePlaybook, planTeamAssembly, playbookCatalogText, type TeamBudget } from './team-playbooks';
-import { registerTeamMeta, closeTeamMeta, getTeamMeta, getTeamStats, teamBudgetStopReason, addTeamReviewRound, setTeamDeliverableCount } from './team-meta';
+import { registerTeamMeta, closeTeamMeta, getTeamMeta, getTeamStats, teamBudgetStopReason, addTeamReviewRound, setTeamDeliverableCount, recordTemplateUse, recordRolesUse } from './team-meta';
 import { cleanupTeamWorktrees, teamWorktreesSummary } from './team-worktree';
 import { normalizeReview, collectReviewVerdicts, reviewDecision, buildRevisionPrompt, buildReReviewPrompt, type StageReview } from './team-review';
 import { collectTeamDeliverables } from './team-deliverables';
@@ -2789,6 +2789,7 @@ const spawnTeam: Tool = {
       });
     }
     ensureBoard(teamId); // 预建共享黑板(team_id 键;成员结论自动沉淀,读侧 kinet_bb_read)
+    recordRolesUse(members.map((m) => String(m.role ?? ''))); // 团队进化 6:角色使用统计(被编入团队)
     return JSON.stringify({
       team_id: teamId,
       // 团队进化 1:返回每个成员命中的角色(未命中 → null,按自定义职责文本运行)
@@ -2978,13 +2979,15 @@ const assembleTeam: Tool = {
     if (!ctx.convId) return '该上下文不支持 assemble_team(无 convId)';
     const goal = String(args.goal ?? '').trim();
     if (!goal) return '缺少 goal';
+    // 团队进化 6:按会话 cwd 加载项目级 .kinetaios/teams/*.json 自定义模板(project > user > builtin)
     const pb = resolvePlaybook({
       goal,
       domain: args.domain ? String(args.domain) : undefined,
       template: args.template ? String(args.template) : undefined,
+      cwd: ctx.cwd,
     });
     if (!pb) {
-      return `没有匹配的团队模板(domain/template 未命中且 goal 未匹配到关键词)。\n可选模板:\n${playbookCatalogText()}\n请指定 domain 或 template 后重试;或改用 spawn_team 自定义成员。`;
+      return `没有匹配的团队模板(domain/template 未命中且 goal 未匹配到关键词)。\n可选模板:\n${playbookCatalogText(ctx.cwd)}\n请指定 domain 或 template 后重试(自定义模板放在 .kinetaios/teams/*.json);或改用 spawn_team 自定义成员。`;
     }
     const plan = planTeamAssembly(pb, goal, {
       budget: (args.budget as Partial<TeamBudget> | undefined) ?? null,
@@ -3019,6 +3022,8 @@ const assembleTeam: Tool = {
       acceptance: plan.acceptance,
       budget: plan.budget,
     });
+    // 团队进化 6:模板与角色使用统计(面板展示 / 运营画像)
+    recordTemplateUse(plan.playbookId, plan.members.map((m) => m.role));
     return JSON.stringify({
       team_id: teamId,
       template: plan.playbookId,
@@ -3108,6 +3113,7 @@ const workflowRun: Tool = {
     if (roster.length === 0) return `team 不存在或已关闭: ${teamId}`;
     const rosterIds = new Set(roster.map((m) => m.member_id));
 
+    const wfStartedAt = Date.now();
     // 校验 + 初始化状态骨架(全部 pending)。prompt 不进 UI 状态(太长),只留在本地驱动执行。
     const stagePrompts: string[][] = [];
     const stageReviews: Array<ReturnType<typeof normalizeReview>> = [];
@@ -3293,6 +3299,27 @@ const workflowRun: Tool = {
       for (const [n, a] of results[idx]?.answers ?? []) rec[n] = a;
       answersByLabel.set(s.label, rec);
     });
+    // 团队进化 6:团队级 OTLP(team.run span + kinetaios.team.* 指标);开关关闭/无 endpoint 时 skipped,失败不影响主流程
+    try {
+      const stOtlp = getTeamStats(teamId);
+      const { exportTeamOtlp } = await import('./otlp');
+      void exportTeamOtlp({
+        teamId,
+        ...(meta ? { template: meta.template, domain: meta.domain } : {}),
+        members: roster.length,
+        stages: state.stages.length,
+        status: state.status,
+        usd: stOtlp.usd,
+        tokens: stOtlp.tokens,
+        memberRuns: stOtlp.memberRuns,
+        reviewRounds: stOtlp.reviewRounds,
+        deliverables: stOtlp.deliverables,
+        startedAt: wfStartedAt,
+        endedAt: Date.now(),
+        ...(stoppedReason ? { stoppedReason } : {}),
+      }).catch(() => {});
+    } catch { /* 可观测失败不拖垮工作流 */ }
+
     return buildWorkflowSummaryText({
       teamId,
       title,

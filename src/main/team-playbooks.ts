@@ -9,6 +9,14 @@
 // - 模板里成员用「成员名 + 角色 id」,角色 id 引用 agent-roles(专业提示词/交付物/工具包按角色生效)。
 // - 模板纯数据 + 纯函数解析(不碰 DB,便于单测);实例化(写 team_members/建黑板)在 tools.ts 的 assemble_team 工具里。
 // - goal 里的占位符 {goal} 在生成 stage prompt 时替换。
+// - 团队进化 6:支持用户级(~/.kinetaios/teams/*.json)与项目级(<cwd>/.kinetaios/teams/*.json)自定义模板,
+//   覆盖顺序 project > user > builtin(按 id 覆盖);JSON 结构校验后规范化(非法文件跳过并可经 playbookLoadReport 查看)。
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+
+export type PlaybookSource = 'builtin' | 'user' | 'project';
 
 export interface PlaybookMember {
   /** 成员名(team 内唯一,也是 workflow stages 里引用的 name) */
@@ -59,6 +67,8 @@ export interface TeamPlaybook {
   /** 验收标准(给主 agent 与成员对齐"做完的标准") */
   acceptance: string[];
   budget: TeamBudget;
+  /** 来源:内置 / 用户级 ~/.kinetaios/teams / 项目级 <cwd>/.kinetaios/teams(内置模板未显式赋值时视为 builtin) */
+  source?: PlaybookSource;
 }
 
 /** 模板默认团队预算:6 人 / 5 阶段 / $3 上限 / 并发 4(可被 assemble_team 的 budget 参数覆盖)。 */
@@ -217,37 +227,218 @@ export const BUILTIN_PLAYBOOKS: readonly TeamPlaybook[] = [
   },
 ];
 
-/** 列出模板(内置;第 6 项起合并项目级 .kinetaios/teams/*.json 自定义模板)。 */
-export function listPlaybooks(): TeamPlaybook[] {
-  return BUILTIN_PLAYBOOKS.map((p) => ({ ...p }));
+// ── 自定义模板加载(团队进化 6):~/.kinetaios/teams/*.json 与 <cwd>/.kinetaios/teams/*.json ──
+const MAX_PLAYBOOK_FILE_BYTES = 128 * 1024;
+const MAX_PLAYBOOK_FILES_PER_DIR = 100;
+
+export interface PlaybookLoadIssue { file: string; error: string }
+let loadIssues: PlaybookLoadIssue[] = [];
+let customCache: { sig: string; list: TeamPlaybook[] } | null = null;
+
+/** 用户级模板目录:~/.kinetaios/teams */
+export function userPlaybooksDir(): string {
+  return path.join(os.homedir(), '.kinetaios', 'teams');
+}
+/** 项目级模板目录:<cwd>/.kinetaios/teams */
+export function projectPlaybooksDir(cwd: string): string {
+  return path.join(cwd, '.kinetaios', 'teams');
 }
 
-/** 按模板 id 取模板(大小写不敏感);未知返回 null。 */
-export function getPlaybook(id: string): TeamPlaybook | null {
+function strArr(v: unknown, max = 20): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, max);
+}
+
+/**
+ * 校验并规范化一份自定义模板 JSON。成功返回 TeamPlaybook(去掉 source),失败返回错误说明。
+ * 约束:id 小写字母数字连字符;title 必填;成员 1..12 且 name 唯一;阶段 1..7、members 必须是已声明成员、
+ * prompt 非空;review.authors 非空且属于本模板成员;budget 走 normBudget 回落默认。
+ */
+export function parsePlaybookJson(raw: unknown): { playbook: TeamPlaybook } | { error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: '模板必须是 JSON 对象' };
+  const o = raw as Record<string, unknown>;
+  const id = String(o.id ?? '').trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)) return { error: 'id 必填,只能是小写字母/数字/连字符(≤32 字符)' };
+  const title = String(o.title ?? '').trim();
+  if (!title) return { error: 'title 必填' };
+  const rawMembers = Array.isArray(o.members) ? o.members : [];
+  if (rawMembers.length === 0) return { error: 'members 至少 1 个成员' };
+  if (rawMembers.length > 12) return { error: 'members 过多(上限 12)' };
+  const members: PlaybookMember[] = [];
+  const names = new Set<string>();
+  for (const [i, rm] of rawMembers.entries()) {
+    const m = (rm && typeof rm === 'object' ? rm : {}) as Record<string, unknown>;
+    const name = String(m.name ?? '').trim();
+    const role = String(m.role ?? '').trim();
+    if (!name || !role) return { error: `members[${i}] 需要 name 与 role(role 为角色库 id 或自定义职责文本)` };
+    if (names.has(name)) return { error: `成员名重复: ${name}` };
+    names.add(name);
+    members.push({ name, role });
+  }
+  const rawStages = Array.isArray(o.stages) ? o.stages : [];
+  if (rawStages.length === 0) return { error: 'stages 至少 1 个阶段' };
+  if (rawStages.length > 7) return { error: 'stages 过多(上限 7)' };
+  const stages: PlaybookStage[] = [];
+  const labels = new Set<string>();
+  for (const [i, rs] of rawStages.entries()) {
+    const s = (rs && typeof rs === 'object' ? rs : {}) as Record<string, unknown>;
+    const label = String(s.label ?? '').trim() || `阶段${i + 1}`;
+    if (labels.has(label)) return { error: `阶段名重复: ${label}` };
+    labels.add(label);
+    const ms = strArr(s.members, 8);
+    if (ms.length === 0) return { error: `阶段「${label}」没有成员` };
+    for (const n of ms) if (!names.has(n)) return { error: `阶段「${label}」引用了未声明的成员: ${n}` };
+    const prompt = String(s.prompt ?? '').trim();
+    if (!prompt) return { error: `阶段「${label}」缺少 prompt` };
+    const depends = strArr(s.depends_on, 7).filter((d) => d !== label);
+    let review: StageReviewDef | undefined;
+    if (s.review && typeof s.review === 'object') {
+      const rv = s.review as Record<string, unknown>;
+      const authors = strArr(rv.authors, 8).filter((n) => names.has(n));
+      if (authors.length) {
+        const reviewers = strArr(rv.reviewers, 8).filter((n) => names.has(n));
+        const mr = rv.maxRounds === undefined ? undefined : Number(rv.maxRounds);
+        review = {
+          authors,
+          ...(reviewers.length ? { reviewers } : {}),
+          ...(mr !== undefined && Number.isFinite(mr) && mr >= 0 ? { maxRounds: Math.floor(mr) } : {}),
+        };
+      }
+    }
+    stages.push({ label, members: ms, prompt, ...(depends.length ? { depends_on: depends } : {}), ...(review ? { review } : {}) });
+  }
+  // depends_on 必须指向本模板已声明阶段
+  for (const s of stages) {
+    for (const d of s.depends_on ?? []) {
+      if (!labels.has(d)) return { error: `阶段「${s.label}」依赖不存在的阶段: ${d}` };
+    }
+  }
+  const pb: TeamPlaybook = {
+    id,
+    title,
+    domain: String(o.domain ?? '').trim().toLowerCase() || 'custom',
+    description: String(o.description ?? '').trim(),
+    keywords: strArr(o.keywords, 40).map((k) => k.toLowerCase()),
+    members,
+    stages,
+    acceptance: strArr(o.acceptance, 20),
+    budget: normBudget((o.budget && typeof o.budget === 'object' ? o.budget : null) as Partial<TeamBudget> | null),
+  };
+  return { playbook: pb };
+}
+
+function scanPlaybookDir(dir: string, source: PlaybookSource, issues: PlaybookLoadIssue[]): TeamPlaybook[] {
+  const out: TeamPlaybook[] = [];
+  let files: string[];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.json')).sort().slice(0, MAX_PLAYBOOK_FILES_PER_DIR);
+  } catch {
+    return out; // 目录不存在/无权限 → 无自定义模板
+  }
+  for (const f of files) {
+    const fp = path.join(dir, f);
+    try {
+      const st = fs.statSync(fp);
+      if (!st.isFile()) continue;
+      if (st.size > MAX_PLAYBOOK_FILE_BYTES) { issues.push({ file: fp, error: `文件过大(${st.size} 字节,上限 128KB)` }); continue; }
+      const parsed = parsePlaybookJson(JSON.parse(fs.readFileSync(fp, 'utf8')));
+      if ('error' in parsed) { issues.push({ file: fp, error: parsed.error }); continue; }
+      out.push({ ...parsed.playbook, source });
+    } catch (e) {
+      issues.push({ file: fp, error: (e as Error)?.message ?? String(e) });
+    }
+  }
+  return out;
+}
+
+function customSig(cwd?: string): { key: string; dirs: Array<{ dir: string; source: PlaybookSource }> } {
+  const home = os.homedir();
+  const dirs: Array<{ dir: string; source: PlaybookSource }> = [
+    { dir: userPlaybooksDir(), source: 'user' },
+  ];
+  const proj = String(cwd ?? '').trim();
+  if (proj) dirs.push({ dir: projectPlaybooksDir(proj), source: 'project' });
+  // 项目目录不同不能复用同一缓存(多会话/测试同进程切换 cwd)
+  const parts = [home, proj];
+  for (const { dir } of dirs) {
+    try {
+      const entries = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.json')).sort();
+      parts.push(entries.map((f) => {
+        try { const st = fs.statSync(path.join(dir, f)); return `${f}:${st.mtimeMs}:${st.size}`; } catch { return `${f}:gone`; }
+      }).join(','));
+    } catch {
+      parts.push('-');
+    }
+  }
+  return { key: parts.join('|'), dirs };
+}
+
+/**
+ * 加载自定义模板(user + project,project 覆盖 user 同 id;扫描顺序 user → project 保持后者在前者之后)。
+ * 结果按目录内容签名缓存;解析失败的文件记入 loadIssues 不阻断其余模板。
+ */
+export function loadCustomPlaybooks(cwd?: string): TeamPlaybook[] {
+  const { key, dirs } = customSig(cwd);
+  if (customCache && customCache.sig === key) return customCache.list;
+  const issues: PlaybookLoadIssue[] = [];
+  const byId = new Map<string, TeamPlaybook>();
+  // 先 user 再 project:同 id 后者(project)覆盖前者
+  for (const { dir, source } of dirs) {
+    for (const pb of scanPlaybookDir(dir, source, issues)) byId.set(pb.id, pb);
+  }
+  const list = [...byId.values()];
+  loadIssues = issues;
+  customCache = { sig: key, list };
+  return list;
+}
+
+/** 最近一次加载自定义模板的问题列表(UI/测试/诊断用)。 */
+export function playbookLoadReport(cwd?: string): PlaybookLoadIssue[] {
+  loadCustomPlaybooks(cwd);
+  return loadIssues.slice();
+}
+
+/** 仅测试用:清空自定义模板缓存与问题列表。 */
+export function invalidatePlaybooks(): void {
+  customCache = null;
+  loadIssues = [];
+}
+
+/** 列出模板:内置 + 用户级 + 项目级自定义(同 id 按 project > user > builtin 覆盖)。 */
+export function listPlaybooks(cwd?: string): TeamPlaybook[] {
+  const map = new Map<string, TeamPlaybook>();
+  for (const b of BUILTIN_PLAYBOOKS) map.set(b.id, { ...b, source: 'builtin' });
+  for (const c of loadCustomPlaybooks(cwd)) map.set(c.id, c);
+  return [...map.values()];
+}
+
+/** 按模板 id 取模板(大小写不敏感,含自定义模板);未知返回 null。 */
+export function getPlaybook(id: string, cwd?: string): TeamPlaybook | null {
   const key = String(id ?? '').trim().toLowerCase();
   if (!key) return null;
-  return BUILTIN_PLAYBOOKS.find((p) => p.id === key) ?? null;
+  return listPlaybooks(cwd).find((p) => p.id === key) ?? null;
 }
 
 /**
  * 解析该用哪个模板:显式 template > 显式 domain(等于某模板 id) > goal 关键词打分。
- * 都未命中 → null(调用方提示可选模板)。
+ * 都未命中 → null(调用方提示可选模板)。自定义模板同样参与路由(关键词/HIT)。
  */
-export function resolvePlaybook(args: { goal?: string; domain?: string; template?: string }): TeamPlaybook | null {
+export function resolvePlaybook(args: { goal?: string; domain?: string; template?: string; cwd?: string }): TeamPlaybook | null {
+  const all = listPlaybooks(args.cwd);
   if (args.template) {
-    const p = getPlaybook(args.template);
+    const p = all.find((x) => x.id === String(args.template).trim().toLowerCase());
     if (p) return p;
   }
   const domain = String(args.domain ?? '').trim().toLowerCase();
   if (domain) {
-    const p = getPlaybook(domain);
+    const p = all.find((x) => x.id === domain);
     if (p) return p;
   }
   const goal = String(args.goal ?? '').toLowerCase();
   if (!goal) return null;
   let best: TeamPlaybook | null = null;
   let bestScore = 0;
-  for (const p of BUILTIN_PLAYBOOKS) {
+  for (const p of all) {
     let score = 0;
     for (const kw of p.keywords) {
       if (kw && goal.includes(kw.toLowerCase())) score += Math.max(1, kw.length);
@@ -260,15 +451,15 @@ export function resolvePlaybook(args: { goal?: string; domain?: string; template
   return best;
 }
 
-/** 模板目录文本(注入 assemble_team 描述 / system prompt 路由规则)。 */
-export function playbookCatalogText(): string {
-  return BUILTIN_PLAYBOOKS.map(
-    (p) => `- ${p.id}（${p.title}）: ${p.description}；成员 ${p.members.length} 人，阶段 ${p.stages.length} 个`,
+/** 模板目录文本(注入 assemble_team 描述 / system prompt 路由规则;自定义模板标注 [自定义])。 */
+export function playbookCatalogText(cwd?: string): string {
+  return listPlaybooks(cwd).map(
+    (p) => `- ${p.id}（${p.title}）${p.source && p.source !== 'builtin' ? ' [自定义]' : ''}: ${p.description || '(无描述)'}；成员 ${p.members.length} 人，阶段 ${p.stages.length} 个`,
   ).join('\n');
 }
 
 /** system prompt 里的团队路由规则:什么时候该用 assemble_team、选哪个模板。 */
-export function teamPlaybookSection(): string {
+export function teamPlaybookSection(cwd?: string): string {
   return (
     '\n\n# 团队组建(assemble_team)\n' +
     '任务需要多人分工协作(开发/营销/调研/长内容)时,不要用 spawn_team 随手拼成员名单 —— 先调 assemble_team({ goal, domain }) 一键组队,\n' +
@@ -280,7 +471,9 @@ export function teamPlaybookSection(): string {
     '- 文章/长文/白皮书/视频脚本 → domain: "content"\n' +
     '拿到返回的 team_id 与 stages 后,用 workflow_run(team_id, title, stages) 同步执行(短流程)或 workflow_job 后台执行(长流程);\n' +
     '只需要少量成员或旧式自由协作时才用 spawn_team/team_broadcast。\n' +
-    `可用模板:\n${playbookCatalogText()}`
+    '用户消息以 /team 开头时表示已显式要求组队完成,直接走 assemble_team → workflow_run。\n' +
+    '项目/用户可在 .kinetaios/teams/*.json 放自定义模板(与内置模板同结构,同 id 覆盖内置);下方目录已合并自定义模板:\n' +
+    `${playbookCatalogText(cwd)}`
   );
 }
 

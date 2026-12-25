@@ -40,6 +40,9 @@ import { getFeishuBridge, setTaskManagerForFeishu } from '../feishu';
 import type { AgentEvent, AppSettings, BudgetAlert, ConfigSnapshot, Conversation, ContextMode, CustomTool, EngineKind, GitActionKind, GitActionResult, GitChange, GitCommit, GitDiffResult, GitSnapshot, Pipeline, PromptTemplate, RuleConfig, Turn, ChatMsg, VoiceChatEventPayload } from '../../shared/types';
 import { emitTeamEvent } from '../team-events';
 import { deps } from './ctx';
+import { listRoles } from '../agent-roles';
+import { listPlaybooks, playbookLoadReport } from '../team-playbooks';
+import { getTeamMeta, getTeamStats, getTeamUsageStats } from '../team-meta';
 
 export function register(): void {
   // ── 多机协作:远程节点信息 + 远程任务调用 ──
@@ -871,6 +874,32 @@ export function register(): void {
       status: m.status, last_message: m.last_message, last_result: m.last_result,
       created_at: m.created_at, updated_at: m.updated_at,
     }));
+  });
+
+  // 团队进化 6:团队面板总览(角色库 + 模板 + 使用统计 + 各 team 运行态/成本/交付物)
+  ipcMain.handle('team-overview', (_e, convId: string, cwd?: string) => {
+    const roles = listRoles(cwd).map((r) => ({
+      id: r.id, name: r.name, domain: r.domain, description: r.description,
+      deliverables: r.deliverables, toolkit: r.toolkit, modelTier: r.modelTier, source: r.source,
+    }));
+    const playbooks = listPlaybooks(cwd).map((p) => ({
+      id: p.id, title: p.title, domain: p.domain, description: p.description,
+      members: p.members.length, stages: p.stages.length, budget: p.budget,
+      source: p.source || 'builtin', keywords: p.keywords,
+    }));
+    const issues = playbookLoadReport(cwd);
+    const usage = getTeamUsageStats();
+    const teams = listTeamsForConv(convId).map((t) => {
+      const meta = getTeamMeta(t.team_id);
+      const st = getTeamStats(t.team_id);
+      return {
+        team_id: t.team_id, member_count: t.member_count, updated_at: t.updated_at,
+        ...(meta ? { template: meta.template, domain: meta.domain, goal: meta.goal, title: meta.title, budgetUsd: meta.budget.maxUsd } : {}),
+        usd: Number(st.usd.toFixed(6)), tokens: st.tokens, memberRuns: st.memberRuns,
+        reviewRounds: st.reviewRounds, deliverables: st.deliverables, stoppedReason: st.stoppedReason,
+      };
+    });
+    return { roles, playbooks, issues, usage, teams };
   });
 
   ipcMain.handle('team-send-member', async (_e, teamId: string, memberName: string, message: string) => {

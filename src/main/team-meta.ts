@@ -70,6 +70,9 @@ export function addTeamMemberUsage(teamId: string | undefined, usage: { usd: num
   s.tokens += Number.isFinite(usage.tokens) ? usage.tokens : 0;
   s.memberRuns += 1;
   statsMap.set(teamId, s);
+  // 团队进化 6:团队累计使用统计(面板/可观测)
+  globalUsage.memberRuns += 1;
+  if (Number.isFinite(usage.usd)) globalUsage.usd += usage.usd;
 }
 
 /** 累加评审打回轮次。 */
@@ -116,13 +119,77 @@ export function teamBudgetStopReason(teamId: string | undefined): string | null 
   return null;
 }
 
-/** 仅测试用:清空全部团队元数据与统计。 */
-export function resetTeamMetaForTest(): void {
-  metas.clear();
-  statsMap.clear();
-}
-
 export function closeTeamMeta(teamId: string): void {
   metas.delete(teamId);
   statsMap.delete(teamId);
+}
+
+// ── 团队进化 6:角色与模板使用统计(进程级累计,不随团队关闭清理) ──
+// 用途:团队面板展示「哪些模板/角色最常用」,OTLP 之外的本地运营画像;closeTeamMeta 不影响累计计数。
+export interface TeamUsageStats {
+  /** 模板 id → 组队次数(assemble_team 实例化时 +1) */
+  templates: Record<string, number>;
+  /** 角色 id/职责文本 → 被编入团队的次数(assemble_team / spawn_team) */
+  roles: Record<string, number>;
+  /** 角色 id/职责文本 → 成员实际执行次数(runMember 每次 +1) */
+  roleRuns: Record<string, number>;
+  /** 通过模板组建的团队总数 */
+  teamsAssembled: number;
+  /** 成员执行总次数 */
+  memberRuns: number;
+  /** 团队累计成本(USD) */
+  usd: number;
+  /** 统计起点(ms) */
+  since: number;
+}
+
+const globalUsage: TeamUsageStats = { templates: {}, roles: {}, roleRuns: {}, teamsAssembled: 0, memberRuns: 0, usd: 0, since: Date.now() };
+
+function bump(map: Record<string, number>, key: string, n = 1): void {
+  const k = String(key ?? '').trim();
+  if (!k) return;
+  map[k] = (map[k] ?? 0) + n;
+}
+
+/** 记录一次模板组队:模板计数 +1,并把编入团队的角色各 +1。 */
+export function recordTemplateUse(template: string, roles: string[]): void {
+  bump(globalUsage.templates, template);
+  globalUsage.teamsAssembled += 1;
+  for (const r of roles) bump(globalUsage.roles, r);
+}
+
+/** 记录角色被编入团队(spawn_team 等非模板路径)。 */
+export function recordRolesUse(roles: string[]): void {
+  for (const r of roles) bump(globalUsage.roles, r);
+}
+
+/** 记录一次成员实际执行(role 命中角色库/自定义职责文本均计入 roleRuns)。 */
+export function recordRoleRun(role: string): void {
+  bump(globalUsage.roleRuns, role);
+}
+
+/** 角色与模板使用统计快照(副本)。 */
+export function getTeamUsageStats(): TeamUsageStats {
+  return {
+    templates: { ...globalUsage.templates },
+    roles: { ...globalUsage.roles },
+    roleRuns: { ...globalUsage.roleRuns },
+    teamsAssembled: globalUsage.teamsAssembled,
+    memberRuns: globalUsage.memberRuns,
+    usd: globalUsage.usd,
+    since: globalUsage.since,
+  };
+}
+
+/** 仅测试用:清空全部团队元数据、运行统计与使用统计。 */
+export function resetTeamMetaForTest(): void {
+  metas.clear();
+  statsMap.clear();
+  globalUsage.templates = {};
+  globalUsage.roles = {};
+  globalUsage.roleRuns = {};
+  globalUsage.teamsAssembled = 0;
+  globalUsage.memberRuns = 0;
+  globalUsage.usd = 0;
+  globalUsage.since = Date.now();
 }

@@ -11,6 +11,7 @@ import { drainApprovalWaits } from './approval-timing';
 import { runPromptHooks } from './hooks';
 import { shouldSuggestTitle, suggestTitleFor, MAX_TITLE_ATTEMPTS } from './title-suggest';
 import { exportTurnOtlp } from './otlp';
+import { expandTeamSlashCommand } from './team-slash';
 import { t } from '../shared/i18n';
 import { currentProvider, embed, GLMError, supervisorComplete } from './glm';
 import { buildEngines, type Engine, loadRulesBlock, loadContextBlock } from './engines';
@@ -639,7 +640,7 @@ export class TaskManager {
     const conv = this.convs.get(id);
     if (!conv) return;
     this.ensureTurns(id); // 懒加载:engine 读 lastTurn.prompt,turns 必须先就位
-    const prompt = text.trim();
+    let prompt = text.trim();
     if (!prompt) return;
 
     // /goal <text>:设置会话目标。不发给引擎。控制面命令,最先处理 —— 放在修正队列
@@ -676,6 +677,25 @@ export class TaskManager {
       store.saveTurn(conv.id, tg);
       this.emit.emitConversation(conv);
       return;
+    }
+    // 团队进化 6:/team <要求> —— 一键组队。命中则把 prompt 改写成显式团队模式指令
+    // (主 agent 先 assemble_team 按领域组队,再按返回 stages 调 workflow_run),继续走正常 dispatch;
+    // 用法错误(空要求/未知模板)直接落回执 turn,不分发给引擎。
+    {
+      const ts = expandTeamSlashCommand(prompt, { cwd: conv.cwd });
+      if (ts.handled) {
+        if (ts.error) {
+          const tg = newTurn(prompt);
+          tg.answer = ts.error;
+          tg.done = true;
+          conv.turns.push(tg);
+          conv.updatedAt = Date.now();
+          store.saveTurn(conv.id, tg);
+          this.emit.emitConversation(conv);
+          return;
+        }
+        prompt = ts.prompt;
+      }
     }
     // ── goal 循环运行中:消息 = 方向修正,入队不丢弃 ──
     // 修前:status==='running' 一律静默 return —— goal 模式下循环几乎恒为 running,

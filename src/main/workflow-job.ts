@@ -286,6 +286,7 @@ export async function runWorkflowWorker(
     state.deliverables = st.deliverables;
   };
   const emitState = (): void => { syncStats(); onEvent({ type: 'workflow', state: JSON.parse(JSON.stringify(state)) }); };
+  const jobStartedAt = Date.now();
   const layers = topoOrder(stages);
   const answersByLabel = new Map<string, Record<string, string>>();
   for (const d of done) answersByLabel.set(d.label, d.answers);
@@ -443,6 +444,26 @@ export async function runWorkflowWorker(
   const deliv = collectTeamDeliverables(opts.teamId, { cwd: runOpts.cwd, write: true });
   setTeamDeliverableCount(opts.teamId, deliv.items.length);
   emitState();
+  // 团队进化 6:团队级 OTLP(team.run span + kinetaios.team.* 指标);best-effort,失败不影响 job 结果
+  try {
+    const stOtlp = getTeamStats(opts.teamId);
+    const { exportTeamOtlp } = await import('./otlp');
+    void exportTeamOtlp({
+      teamId: opts.teamId,
+      ...(meta ? { template: meta.template, domain: meta.domain } : {}),
+      members: storeMod.listTeamMembers(opts.teamId).length,
+      stages: stages.length,
+      status: state.status,
+      usd: stOtlp.usd,
+      tokens: stOtlp.tokens,
+      memberRuns: stOtlp.memberRuns,
+      reviewRounds: stOtlp.reviewRounds,
+      deliverables: stOtlp.deliverables,
+      startedAt: jobStartedAt,
+      endedAt: Date.now(),
+      ...(stoppedReason ? { stoppedReason } : {}),
+    }).catch(() => {});
+  } catch { /* 可观测失败不拖垮工作流 */ }
   // 汇总输出(与 tools.ts 同步版同格式:阶段产出 + 团队执行摘要)
   return {
     result: {

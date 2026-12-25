@@ -452,7 +452,7 @@ export class DirectV2Engine implements Engine {
     // 自动加载 Skills:目录进 system(执行阶段可见;executor 走 runAgentLoop 全工具集,可直接调 load_skill)。
     const skillCatalog = skillCatalogSection(conv.cwd);
     // 团队进化 2:团队路由规则(何时用 assemble_team / 选哪个模板)。静态文本,跨轮稳定,不影响 prompt 缓存。
-    const teamSection = teamPlaybookSection();
+    const teamSection = teamPlaybookSection(conv.cwd); // 团队进化 6:合并项目级 .kinetaios/teams/*.json 自定义模板
     const rulesSection = loadProjectRules(conv.cwd);    // 技能目录只拼进 executor 用的 systemPrompt。planner(run() 开头的规划轮,replan 同理)
     // 用的是 systemPrompt + PLANNER_PROMPT,但其工具集是 readOnlyTools()(不含 load_skill)
     // —— 目录里"必须先调用 load_skill"会让 planner 去调一个不存在的工具,得到

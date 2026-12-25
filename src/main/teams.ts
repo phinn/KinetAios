@@ -26,7 +26,7 @@ import { getSettings } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
 import { getRole, rolePromptAddon } from './agent-roles';
 import { ensureMemberWorktree, diffMemberWorktree, memberDiffSummary, type MemberWorktree } from './team-worktree';
-import { addTeamMemberUsage, teamBudgetStopReason } from './team-meta';
+import { addTeamMemberUsage, teamBudgetStopReason, recordRoleRun } from './team-meta';
 
 const TEAM_TIMEOUT_MS = SUBAGENT_TIMEOUT_MS; // 单次 member 回答超时(与 dispatch_agent 对齐,8min)
 
@@ -284,6 +284,8 @@ export async function runMember(opts: {
 
   // 团队进化 4:累加团队级运行统计(成本/token/成员执行次数)→ 编排层据此做团队预算早停、状态展示与摘要
   addTeamMemberUsage(teamId, { usd: memberUsd, tokens: tokensIn + tokensOut });
+  // 团队进化 6:角色使用统计(实际执行次数)
+  recordRoleRun(member.role);
 
   // 返回值记 real token 口径(上面 wrappedOnEvent 聚合的 API 真实用量,含缓存拆分),
   // 不再用 content.length 字符数冒充。history 侧折叠防无界膨胀:

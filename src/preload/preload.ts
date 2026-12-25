@@ -348,6 +348,7 @@ const api: KinetAPI = {
     ipcRenderer.invoke('team-send-member', teamId, memberName, message),
   broadcastToTeam: (teamId: string, message: string) =>
     ipcRenderer.invoke('team-broadcast', teamId, message),
+  teamOverview: (convId: string, cwd?: string) => ipcRenderer.invoke('team-overview', convId, cwd),
   onTeamEvent: (cb) => {
     ipcRenderer.removeAllListeners('team-event');
     ipcRenderer.on('team-event', (_e: IpcRendererEvent, payload: { teamId: string; ev: import('../shared/types').TeamEvent }) => cb(payload.teamId, payload.ev));

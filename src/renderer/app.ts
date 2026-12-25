@@ -6,7 +6,7 @@ import { t, engineLabel, setPluginEngineLabels, LANGS, type Lang } from '../shar
 import { swapBaseUrlForProtocol } from '../shared/providerEndpoints';
 import { formatUsageStats } from '../shared/usage-format';
 import { engineColor } from './engine-colors';
-import type { ApprovalPolicy, AppSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, TeamInfo, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
+import type { ApprovalPolicy, AppSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, TeamInfo, TeamOverview, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
 import { renderMarkdown as md, decodeHTMLEntities } from './markdown';
 import { uxToast } from './ux-toast';
 import { trapFocus, saveFocus } from './focus-manager';
@@ -1963,6 +1963,7 @@ function toggleFilesDrawer(open?: boolean): void {
 let teamTeams: TeamInfo[] = [];
 let teamMembers: Map<string, TeamMemberInfo[]> = new Map(); // teamId → members
 let teamLiveStatus: Map<string, { status: MemberStatus; partial: string }> = new Map(); // `${teamId}/${memberName}` → live state
+let teamOverview: TeamOverview | null = null; // 团队进化 6:角色库/模板/使用统计/各 team 运行态
 
 /** 刷新整个 team 面板(从 IPC 拉最新数据) */
 async function refreshTeamPane(): Promise<void> {
@@ -1977,10 +1978,47 @@ async function refreshTeamPane(): Promise<void> {
       const members = await api.listTeamMembers(t.team_id);
       teamMembers.set(t.team_id, members);
     }
+    // 团队进化 6:总览(角色库 / 模板 / 使用统计 / 预算成本)与 team 列表并行拉取;失败不阻塞成员列表
+    try {
+      teamOverview = await api.teamOverview(selectedId, convs.get(selectedId)?.cwd ?? '');
+    } catch { teamOverview = null; }
     renderTeamPane();
   } catch (e) {
     renderTeamEmpty(`${tr('team.loadFail')}: ${(e as Error)?.message ?? e}`);
   }
+}
+
+/** 团队面板总览:模板目录(含自定义)+ 使用统计 + 角色库(按领域分组) */
+function renderTeamOverviewHtml(): string {
+  const ov = teamOverview;
+  if (!ov) return '';
+  const u = ov.usage;
+  const used = (m: Record<string, number>, k: string): string => (m[k] ? `<span class="team-ov-used">×${m[k]}</span>` : '');
+  const pbRows = ov.playbooks.map((p) => {
+    const src = p.source === 'builtin' ? '' : `<span class="team-ov-badge">${p.source === 'project' ? '项目自定义' : '用户自定义'}</span>`;
+    const budget = p.budget.maxUsd > 0 ? `$${p.budget.maxUsd}` : '不限';
+    return `<div class="team-ov-row" title="${escapeHtml(p.description || p.title)}">${src}<span class="team-ov-id">${escapeHtml(p.id)}</span>` +
+      `<span class="team-ov-title">${escapeHtml(p.title)}</span>` +
+      `<span class="team-ov-meta">${p.members} 人 · ${p.stages} 阶段 · 预算 ${budget}${p.budget.maxUsd > 0 ? '' : ''}</span>${used(u.templates, p.id)}</div>`;
+  }).join('');
+  const domains: Array<[string, string]> = [['general', '通用'], ['research', '调研'], ['dev', '开发'], ['marketing', '营销']];
+  const roleRows = domains.map(([d, label]) => {
+    const list = ov.roles.filter((r) => r.domain === d);
+    if (!list.length) return '';
+    const chips = list.map((r) => `<span class="team-ov-role" title="${escapeHtml(`${r.description}${r.deliverables ? ` · 交付物: ${r.deliverables}` : ''} · 工具包: ${r.toolkit} · 模型: ${r.modelTier}`)}">${escapeHtml(r.name)}<span class="team-ov-role-id">${escapeHtml(r.id)}</span>${used(u.roles, r.id)}${used(u.roleRuns, r.id)}</span>`).join('');
+    return `<div class="team-ov-role-group"><span class="team-ov-role-dom">${label}</span>${chips}</div>`;
+  }).join('');
+  const issues = ov.issues.length
+    ? `<div class="team-ov-issue">⚠ 自定义模板加载问题 ${ov.issues.length} 个: ${ov.issues.slice(0, 3).map((i) => `${escapeHtml(i.file.split(/[\\/]/).pop() ?? '')}(${escapeHtml(i.error)})`).join('; ')}</div>`
+    : '';
+  return `<div class="team-overview">
+    <div class="team-ov-head"><span class="team-ov-h">团队模板 (${ov.playbooks.length})</span>` +
+      `<span class="team-ov-stats">组队 ${u.teamsAssembled} 次 · 成员执行 ${u.memberRuns} 次 · 累计 $${u.usd.toFixed(4)}</span></div>
+    ${pbRows}${issues}
+    <div class="team-ov-head"><span class="team-ov-h">角色库 (${ov.roles.length})</span><span class="team-ov-hint">×分配次数 / ×执行次数</span></div>
+    ${roleRows}
+    <div class="team-ov-hint" style="margin-top:4px;">自定义模板:项目 .kinetaios/teams/*.json 或 ~/.kinetaios/teams/*.json;聊天框输入 /team &lt;要求&gt; 一键组队</div>
+  </div>`;
 }
 
 function renderTeamEmpty(msg: string): void {
@@ -2000,6 +2038,18 @@ function renderTeamPane(): void {
     const members = teamMembers.get(team.team_id) ?? [];
     const memberCards = members.map(m => renderMemberCard(team.team_id, m)).join('');
     const timeStr = new Date(team.updated_at * 1000).toLocaleTimeString();
+    // 团队进化 6:该 team 的模板/领域/预算成本/评审轮次/交付物(来自 team-meta 运行统计)
+    const ov = teamOverview?.teams.find((x) => x.team_id === team.team_id);
+    let metaLine = '';
+    if (ov && (ov.template || ov.usd > 0 || ov.deliverables > 0)) {
+      const parts: string[] = [];
+      if (ov.template) parts.push(`${ov.template}/${ov.domain ?? ''}`);
+      parts.push(`$${ov.usd.toFixed(4)}${ov.budgetUsd ? `/${ov.budgetUsd}` : ''}`);
+      if (ov.reviewRounds) parts.push(`打回 ${ov.reviewRounds} 轮`);
+      if (ov.deliverables) parts.push(`交付物 ${ov.deliverables}`);
+      if (ov.stoppedReason) parts.push(`⚠ ${ov.stoppedReason}`);
+      metaLine = `<div class="team-section-meta" title="${escapeHtml(ov.goal ?? '')}">${escapeHtml(parts.join(' · '))}</div>`;
+    }
     return `<div class="team-section" data-team-id="${team.team_id}">
       <div class="team-section-head">
         <span class="team-section-title">${members.length} ${tr('team.members')}</span>
@@ -2007,10 +2057,11 @@ function renderTeamPane(): void {
         <button class="ghost sm" onclick="window.__teamBroadcast('${team.team_id}')">${tr('team.broadcast')}</button>
         <button class="ghost sm team-del-btn" onclick="window.__teamDelete('${team.team_id}')"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg></button>
       </div>
+      ${metaLine}
       <div class="team-members">${memberCards}</div>
     </div>`;
   }).join('');
-  body.innerHTML = html;
+  body.innerHTML = renderTeamOverviewHtml() + html;
 }
 
 /** 渲染单个 member 卡片 */

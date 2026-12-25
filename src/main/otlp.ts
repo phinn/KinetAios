@@ -789,3 +789,154 @@ export async function exportTurnOtlp(
   }
   return { ok: true, spans, metrics, ...(metricsError ? { metricsError } : {}) };
 }
+
+// ── 团队进化 6: 团队级 OTLP 可观测(trace span + metrics) ──
+// 一次团队工作流执行结束时导出:team.run span 带 模板/领域/规模/状态/成本/评审轮次/交付物数;
+// metrics 导出 kinetaios.team.runs / cost.usd / tokens / member_runs / review_rounds / deliverables / members / stages。
+// 隐私口径同 turn:只报元数据与数值,不报任务正文/回答内容/成员输出。
+export interface TeamOtlpInfo {
+  teamId: string;
+  template?: string;
+  domain?: string;
+  members: number;
+  stages: number;
+  /** done / failed / cancelled */
+  status: string;
+  usd: number;
+  tokens: number;
+  memberRuns: number;
+  reviewRounds: number;
+  deliverables: number;
+  startedAt?: number;
+  endedAt?: number;
+  stoppedReason?: string;
+}
+
+function teamResourceAttrs(serviceName?: string): OtlpAttr[] {
+  return [
+    sAttr('service.name', serviceName || SERVICE_NAME),
+    sAttr('telemetry.sdk.name', SERVICE_NAME),
+    sAttr('telemetry.sdk.version', SDK_VERSION),
+  ];
+}
+
+/** 团队 trace payload:单个 team.run span(确定性 traceId/spanId,便于按 team_id 检索)。 */
+export function buildTeamOtlpTrace(info: TeamOtlpInfo, opts: { serviceName?: string } = {}): OtlpPayload {
+  const end = info.endedAt ?? Date.now();
+  const start = info.startedAt ?? end;
+  const traceId = crypto.createHash('sha256').update(`kinetaios:team:${info.teamId}`).digest('hex').slice(0, 32);
+  const attrs: OtlpAttr[] = [
+    sAttr('team.id', String(info.teamId)),
+    sAttr('team.template', info.template || 'custom'),
+    sAttr('team.domain', info.domain || 'custom'),
+    sAttr('team.status', info.status || 'unknown'),
+    iAttr('team.members', info.members),
+    iAttr('team.stages', info.stages),
+    iAttr('team.member_runs', info.memberRuns),
+    iAttr('team.review_rounds', info.reviewRounds),
+    iAttr('team.deliverables', info.deliverables),
+    dAttr('team.cost_usd', Number.isFinite(info.usd) ? info.usd : 0),
+    iAttr('team.tokens', Number.isFinite(info.tokens) ? info.tokens : 0),
+  ];
+  if (info.stoppedReason) attrs.push(sAttr('team.stopped_reason', info.stoppedReason.slice(0, 200)));
+  const span: OtlpSpan = {
+    traceId,
+    spanId: spanIdOf(traceId, 'team.run'),
+    name: 'team.run',
+    kind: 1,
+    startTimeUnixNano: nano(start),
+    endTimeUnixNano: nano(Math.max(start, end)),
+    attributes: attrs,
+    ...(info.status === 'failed' ? { status: { code: 2 } } : {}),
+  };
+  return {
+    resourceSpans: [{
+      resource: { attributes: teamResourceAttrs(opts.serviceName) },
+      scopeSpans: [{ scope: { name: 'kinetaios', version: SDK_VERSION }, spans: [span] }],
+    }],
+  };
+}
+
+/** 团队 metrics payload(Delta,一次团队执行一份):模板/领域为维度。 */
+export function buildTeamOtlpMetrics(info: TeamOtlpInfo, opts: { serviceName?: string } = {}): OtlpMetricsPayload {
+  const end = info.endedAt ?? Date.now();
+  const start = info.startedAt ?? end;
+  const startNano = nano(start);
+  const endNano = nano(Math.max(start, end));
+  const baseAttrs = [sAttr('team.template', info.template || 'custom'), sAttr('team.domain', info.domain || 'custom')];
+  const runAttrs = [...baseAttrs, sAttr('team.status', info.status || 'unknown')];
+  const sum = (name: string, description: string, unit: string, attributes: OtlpAttr[], value: number, asInt: boolean): OtlpMetric => ({
+    name,
+    description,
+    unit,
+    sum: {
+      dataPoints: [{
+        attributes,
+        startTimeUnixNano: startNano,
+        timeUnixNano: endNano,
+        ...(asInt ? { asInt: String(Math.round(Number.isFinite(value) ? value : 0)) } : { asDouble: Number.isFinite(value) ? value : 0 }),
+      }],
+      aggregationTemporality: 1, // DELTA
+      isMonotonic: true,
+    },
+  });
+  const gauge = (name: string, description: string, unit: string, value: number): OtlpMetric => ({
+    name,
+    description,
+    unit,
+    gauge: {
+      dataPoints: [{
+        attributes: baseAttrs,
+        startTimeUnixNano: startNano,
+        timeUnixNano: endNano,
+        asInt: String(Math.round(Number.isFinite(value) ? value : 0)),
+      }],
+    },
+  });
+  const metrics: OtlpMetric[] = [
+    sum('kinetaios.team.runs', '团队运行次数(按模板/领域/终态)', '1', runAttrs, 1, true),
+    sum('kinetaios.team.cost.usd', '团队总成本(USD)', 'USD', baseAttrs, info.usd, false),
+    sum('kinetaios.team.tokens', '团队总 token 用量', 'tokens', baseAttrs, info.tokens, true),
+    sum('kinetaios.team.member_runs', '团队成员执行次数(含评审修订/复审/被问)', 'runs', baseAttrs, info.memberRuns, true),
+    sum('kinetaios.team.review_rounds', '团队评审打回轮次', 'rounds', baseAttrs, info.reviewRounds, true),
+    sum('kinetaios.team.deliverables', '团队交付物数量', 'deliverables', baseAttrs, info.deliverables, true),
+    gauge('kinetaios.team.members', '团队规模(成员数)', 'members', info.members),
+    gauge('kinetaios.team.stages', '团队工作流阶段数', 'stages', info.stages),
+  ];
+  return {
+    resourceMetrics: [{
+      resource: { attributes: teamResourceAttrs(opts.serviceName) },
+      scopeMetrics: [{ scope: { name: 'kinetaios', version: SDK_VERSION }, metrics }],
+    }],
+  };
+}
+
+/**
+ * 导出一次团队执行的 span + metrics(失败落 spool 下次续传;不抛异常)。
+ * 与 exportTurnOtlp 同一套开关/采样/端点配置;开关关闭时 skipped。
+ */
+export async function exportTeamOtlp(
+  info: TeamOtlpInfo,
+  cfgOverride?: OtlpSettings,
+): Promise<{ ok: boolean; skipped?: boolean; error?: string; spans?: number; metrics?: number }> {
+  const cfg = cfgOverride ?? getSettings().otlp;
+  if (!cfg?.enabled || !cfg.endpoint) return { ok: false, skipped: true };
+  const trace = buildTeamOtlpTrace(info);
+  const metrics = buildTeamOtlpMetrics(info);
+  try { await flushSpooledOtlp(cfg); } catch { /* ignore */ }
+  const r = await postPayload(trace, cfg);
+  if (!r.ok) {
+    spoolOtlpPayload(trace);
+    spoolOtlpPayload(metrics);
+    return { ok: false, error: r.error };
+  }
+  let metricsCount: number | undefined;
+  let metricsError: string | undefined;
+  const mr = await postPayload(metrics, cfg, metricsUrl(cfg.endpoint));
+  if (mr.ok) metricsCount = metrics.resourceMetrics[0]!.scopeMetrics[0]!.metrics.length;
+  else {
+    metricsError = mr.error;
+    spoolOtlpPayload(metrics);
+  }
+  return { ok: true, spans: 1, metrics: metricsCount, ...(metricsError ? { error: metricsError } : {}) };
+}

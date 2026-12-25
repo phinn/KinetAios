@@ -1031,6 +1031,40 @@ export type TeamInfo = {
   updated_at: number;
 };
 
+// 团队进化 6:团队面板总览(角色库 / 模板 / 使用统计 / 各 team 运行态)
+export type TeamOverviewRole = {
+  id: string; name: string; domain: string; description: string; deliverables: string;
+  toolkit: string; modelTier: string; source: string;
+};
+export type TeamOverviewPlaybook = {
+  id: string; title: string; domain: string; description: string;
+  members: number; stages: number;
+  budget: { maxMembers: number; maxStages: number; maxUsd: number; maxConcurrency: number };
+  source: string; keywords: string[];
+};
+export type TeamOverviewTeam = {
+  team_id: string; member_count: number; updated_at: number;
+  template?: string; domain?: string; goal?: string; title?: string; budgetUsd?: number;
+  usd: number; tokens: number; memberRuns: number; reviewRounds: number; deliverables: number;
+  stoppedReason?: string | null;
+};
+export type TeamOverviewUsage = {
+  templates: Record<string, number>;
+  roles: Record<string, number>;
+  roleRuns: Record<string, number>;
+  teamsAssembled: number;
+  memberRuns: number;
+  usd: number;
+  since: number;
+};
+export type TeamOverview = {
+  roles: TeamOverviewRole[];
+  playbooks: TeamOverviewPlaybook[];
+  issues: Array<{ file: string; error: string }>;
+  usage: TeamOverviewUsage;
+  teams: TeamOverviewTeam[];
+};
+
 // Team 实时事件(独立 IPC 通道 onTeamEvent,不走 AgentEvent)
 export type TeamEvent =
   | { type: 'memberStatus'; memberName: string; status: MemberStatus }
@@ -1744,6 +1778,8 @@ export interface KinetAPI {
   broadcastToTeam(teamId: string, message: string): Promise<{ ok: boolean; results?: Record<string, string>; error?: string }>;
   /** Team 实时事件流 */
   onTeamEvent(cb: (teamId: string, ev: TeamEvent) => void): void;
+  /** 团队面板总览:角色库 / 模板(含项目级自定义)/ 使用统计 / 当前会话各 team 运行态(团队进化 6) */
+  teamOverview(convId: string, cwd?: string): Promise<TeamOverview>;
 
   // ── 企业微信智能机器人 ──
   /** 获取企信机器人的运行状态(连接状态、活跃会话数等) */
