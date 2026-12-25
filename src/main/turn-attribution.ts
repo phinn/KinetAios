@@ -17,7 +17,8 @@ export type FailureClass = 'tool' | 'plan' | 'env' | 'context' | 'model' | 'user
 
 export type AttributionStep = {
   name: string;
-  outcome?: 'ok' | 'error' | 'aborted';
+  // OPT-10: denied/blocked 也允许出现;归因只认 outcome==='error'(拒绝/拦截不算工具故障)。
+  outcome?: 'ok' | 'error' | 'aborted' | 'denied' | 'blocked';
   result?: string;
 };
 

@@ -949,6 +949,7 @@ export function usageStats(days = 7, limit = 12): UsageStats {
     const cur = byTool.get(name) ?? { calls: 0, measured: 0, errors: 0, kinds: {} };
     cur.calls++;
     // 老事件没有 outcome:不能当成"成功",否则错误率被稀释。只用有结论的调用做分母。
+    // OPT-10: denied/blocked(用户拒绝 / 策略沙箱拦截)同样不是工具质量信号 → 不计入分母。
     if (data.outcome === 'ok' || data.outcome === 'error') {
       cur.measured++;
       if (data.outcome === 'error') {

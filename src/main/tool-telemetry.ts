@@ -41,6 +41,12 @@ const HEAD_LEN = 200;
  */
 export function toolTelemetryOf(result: string): ToolTelemetry {
   if (result === '[已停止]' || result.startsWith('[已停止]')) return { outcome: 'aborted' };
+  // OPT-10: 拒绝/拦截单列,与工具故障分开。
+  // 修前两处反向失真:①「❌ 用户拒绝执行…」走下方 ❌ 规则 → error/reported(用户拒一次就被算成工具失败,
+  // 还会被教训抽取当踩坑写进 lesson,Trust Dial 的成功率也跟着掉);②「🚫 Hook 拦截/沙箱拒绝/已拦截」
+  // 不以 ❌ 开头 → 落到 ok(明明被拦下却记成功)。denied=用户或 Hook 确认拒绝;blocked=策略/沙箱拦截。
+  if (/^❌\s*用户拒绝/.test(result)) return { outcome: 'denied' };
+  if (/^(?:🚫|❌\s*当前为只读\/规划模式)/.test(result)) return { outcome: 'blocked' };
   const head = result.slice(0, HEAD_LEN);
   const fail = (errorKind: ToolErrorKind): ToolTelemetry => ({
     outcome: 'error',

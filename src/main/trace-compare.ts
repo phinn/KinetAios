@@ -97,7 +97,8 @@ export function traceFromEvents(rows: EventRow[], id?: string): TraceLike {
       case 'tool/call':
         steps.push({
           tool: String(ev.name ?? 'unknown'),
-          ok: ev.outcome !== 'error',
+          // OPT-10: 被拒绝/拦截不算成功步骤(否则反事实对比会把'被拦下'当成'走通了')。
+          ok: ev.outcome !== 'error' && ev.outcome !== 'denied' && ev.outcome !== 'blocked',
           argsChars: String(ev.args ?? '').length,
           resultChars: String(ev.result ?? '').length,
           durationMs: ev.durationMs,

@@ -4178,6 +4178,8 @@ function stepStatusOf(result: string): 'ok' | 'warn' | 'err' {
   const trim = result.trimStart();
   if (/\[exit code: [1-9]\d*\]/.test(head) || /\[exit [1-9]\d*\]/.test(head) || trim.startsWith('Traceback')) return 'err';
   if (/^(Error|ERROR|Exception)([:\s])/.test(trim)) return 'err';
+  // OPT-10: 用户拒绝 / 策略·沙箱拦截 不是工具故障 —— 降为 warn(! 徽章),不标红叉。
+  if (trim.startsWith('🚫') || /^❌\s*用户拒绝/.test(trim)) return 'warn';
   if (trim.startsWith('⚠️') || trim.startsWith('[已停止]')) return 'warn';
   return 'ok';
 }

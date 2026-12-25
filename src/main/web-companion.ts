@@ -436,6 +436,8 @@ function pageHtml(token: string, L: Record<string, string>): string {
   .step.ok b::before { content: "✓ "; color: #3fb950; }
   .step.bad { border-color: #5c2321; }
   .step.bad b::before { content: "✗ "; color: #f85149; }
+  .step.deny { border-color: #4a3f1f; }
+  .step.deny b::before { content: "⊘ "; color: #d29922; }
   @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .55; } }
   .turn .a.running::after { content: "▍"; animation: blink 1s infinite; color: #58a6ff; }
   .turn .err { color: #f85149; font-size: 13px; margin-top: 4px; }
@@ -679,7 +681,8 @@ function syncCancelBtn() {
 function stepsHtml(steps) {
   if (!steps || !steps.length) return '';
   return '<div class="steps">' + steps.map((s) => {
-    const cls = s.pending ? 'run' : (s.outcome === 'error' ? 'bad' : 'ok');
+    // OPT-10: 拒绝/拦截单列中性档(⊘),既不算成功(✓)也不算工具故障(✗)。
+    const cls = s.pending ? 'run' : (s.outcome === 'error' ? 'bad' : (s.outcome === 'denied' || s.outcome === 'blocked' ? 'deny' : 'ok'));
     const ms = s.durationMs ? '<span class="ms">' + (s.durationMs > 999 ? (s.durationMs / 1000).toFixed(1) + 's' : s.durationMs + 'ms') + '</span>' : '';
     let body = '';
     if (s.result) {

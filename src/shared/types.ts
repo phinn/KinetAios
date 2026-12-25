@@ -832,10 +832,12 @@ export type VoiceChatEventPayload =
   | { type: 'error'; message: string }
   | { type: 'ready' };
 
-// 工具执行结果三档埋点(2026-10):复盘 Computer Use / 工具失败模式用。
-// ok=业务成功;error=执行失败(抛错/参数坏/工具自报错);aborted=用户中止。
-// 判定在 AgentLoop.toolOutcomeOf(基于原始 result 前缀启发式);CLI/MCP 引擎不标(undefined)。
-export type ToolOutcome = 'ok' | 'error' | 'aborted';
+// 工具执行结果五档埋点(2026-10;OPT-10 扩为五档):
+// ok=业务成功;error=执行失败(抛错/参数坏/工具自报错);aborted=用户中止;
+// denied=用户/Hook 确认弹窗点了拒绝;blocked=策略/沙箱拦截(Hook deny / agent.policy / 沙箱档位 / 只读模式)。
+// denied/blocked **不是工具故障**:不计错误率、不进教训抽取、不算 turn 失败归因、OTLP 不标 error。
+// 判定在 tool-telemetry.toolTelemetryOf(基于原始 result 前缀);CLI/MCP 引擎不标(undefined)。
+export type ToolOutcome = 'ok' | 'error' | 'aborted' | 'denied' | 'blocked';
 
 // 工具错误分类(2026-11 工具级遥测):失败原因可聚合,「哪个工具失败」之外还能回答「为什么失败」。
 // 判定在 tool-telemetry.toolTelemetryOf(基于原始 result 前缀/特征);旧数据/CLI 引擎无此字段。
@@ -860,7 +862,7 @@ export type TaskStep = {
   result: string;
   ts: number;
   durationMs?: number; // 工具执行耗时(回放用)
-  outcome?: ToolOutcome; // 执行结果三档埋点(复盘失败模式;旧数据/CLI 引擎无此字段)
+  outcome?: ToolOutcome; // 执行结果五档埋点(复盘失败模式;旧数据/CLI 引擎无此字段)
   errorKind?: ToolErrorKind; // 失败分类(工具级遥测;仅 outcome='error' 时有值)
   errorSummary?: string; // 一行失败摘要(便于不看全文也知道为什么失败)
   // ── 工具卡片可视化(DSH 式运行中态)──

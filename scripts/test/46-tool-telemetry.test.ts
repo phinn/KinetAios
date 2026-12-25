@@ -18,6 +18,38 @@ test('aborted:用户停止单独一档,不归入错误', () => {
   assert.equal(tel.errorKind, undefined);
 });
 
+test('OPT-10 拒绝/拦截单列:denied(用户拒绝)/ blocked(策略·沙箱拦截),不算错误也不算成功', () => {
+  const denied = [
+    '❌ 用户拒绝执行: rm -rf /tmp/x',
+    '❌ 用户拒绝执行探测命令: http://localhost:3000',
+    '❌ 用户拒绝执行插件工具 foo.bar',
+    '❌ 用户拒绝执行(由 Hook 提示确认): shell',
+    '❌ 用户拒绝使用鼠标/键盘控制电脑。',
+  ];
+  for (const r of denied) {
+    const tel = toolTelemetryOf(r);
+    assert.equal(tel.outcome, 'denied', r);
+    assert.equal(tel.errorKind, undefined, r);
+    assert.equal(tel.errorSummary, undefined, r);
+  }
+  const blocked = [
+    '🚫 Hook 拦截(shell): 危险命令',
+    '🚫 已拦截 — 命中 kill switch',
+    '🚫 已被 agent.policy.json 拦截 — 命中 deny 规则(规则文件: /tmp/p.json)',
+    '🚫 沙箱模式 [readOnly]: 写操作被禁止。请在设置中切换到 workspaceWrite 或 fullAccess。',
+    '🚫 沙箱模式 [workspaceWrite]: 只能在工作目录内写入。',
+    '🚫 沙箱拒绝(sandbox=readOnly):命令试图越过边界',
+    '🚫 沙箱拒绝(只读模式 · win32 降级):只允许只读命令白名单',
+    '❌ 当前为只读/规划模式(sandbox=readOnly),鼠标/键盘控制不可用。',
+  ];
+  for (const r of blocked) {
+    const tel = toolTelemetryOf(r);
+    assert.equal(tel.outcome, 'blocked', r);
+    assert.equal(tel.errorKind, undefined, r);
+    assert.equal(tel.errorSummary, undefined, r);
+  }
+});
+
 test('错误分类:每类固定前缀/特征各自归类', () => {
   const cases: Array<[string, string]> = [
     ['工具出错: TypeError: x is not a function', 'exception'],

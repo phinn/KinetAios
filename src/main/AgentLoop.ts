@@ -2059,10 +2059,10 @@ const STEP_RESULT_UI_LIMIT = 4000;
 // 工具"自报失败"的判定与错误分类统一在 tool-telemetry.ts(ToolErrorKind),
 // 这里不再维护第二张前缀表 —— 曾因两处各判一套导致"失败被记成成功"与"分类漂移"。
 
-// 工具执行结果三档判定(启发式,基于原始 result 前缀;2026-10 埋点)。
+// 工具执行结果五档判定(启发式,基于原始 result 前缀;2026-10 埋点,OPT-10 扩 denied/blocked)。
 // 实现已移到 tool-telemetry.ts —— 与错误分类(为什么失败)共用同一张前缀表,避免两处漂移。
 // 保留此导出供测试/旧调用方按成败判定;需要错误分类直接用 toolTelemetryOf。
-export function toolOutcomeOf(result: string): 'ok' | 'error' | 'aborted' {
+export function toolOutcomeOf(result: string): 'ok' | 'error' | 'aborted' | 'denied' | 'blocked' {
   return toolTelemetryOf(result).outcome;
 }
 
