@@ -224,6 +224,14 @@ export async function runWorkflowWorker(
 ): Promise<{ result: { text: string }; checkpoint?: unknown }> {
 
   const { runMembersParallel } = await import('./teams');
+  // 团队进化 3:后台 job 也按团队成员的持久化角色运行(此前 role 写死 '' → 角色工具包/提示词全部失效)
+  const storeMod = await import('./store');
+  const memberOf = (name: string) => {
+    const saved = storeMod.loadTeamMember(payload.teamId, name);
+    return saved
+      ? { ...saved, history: '[]' }
+      : { team_id: payload.teamId, member_id: name, name, role: '', history: '[]', last_message: null, last_result: null, status: 'idle', created_at: 0, updated_at: 0 };
+  };
   const opts = { teamId: payload.teamId, title: payload.title };
   const stages = payload.stages;
   const runOpts = env.runOpts;
@@ -274,11 +282,7 @@ export async function runWorkflowWorker(
 
       // job 信号 → runOpts.signal 桥接(kill job = abort 所有 member)
       const res = await runMembersParallel({
-        members: stage.members.map((m) => ({
-          team_id: opts.teamId, member_id: m.name, name: m.name, role: '',
-          history: '[]', last_message: null, last_result: null,
-          status: 'idle', created_at: 0, updated_at: 0,
-        })),
+        members: stage.members.map((m) => memberOf(m.name)),
         message: buildStagePrompt(stage.members.map((m) => m.prompt).join('\n---\n'), prev, stage.members),
         runOpts: { ...runOpts, signal },
       });
@@ -295,11 +299,7 @@ export async function runWorkflowWorker(
         if (plan?.length) {
           onEvent({ type: 'status', note: `[workflow] 阶段「${stage.label}」重试失败成员: ${plan.join(',')}` });
           const res2 = await runMembersParallel({
-            members: stage.members.filter((m) => plan.includes(m.name)).map((m) => ({
-              team_id: opts.teamId, member_id: m.name, name: m.name, role: '',
-              history: '[]', last_message: null, last_result: null,
-              status: 'idle', created_at: 0, updated_at: 0,
-            })),
+            members: stage.members.filter((m) => plan.includes(m.name)).map((m) => memberOf(m.name)),
             message: buildStagePrompt(`${stage.members.map((m) => m.prompt).join('\n---\n')}\n\n(上一次执行失败,请重试并力求完成)`, prev, stage.members),
             runOpts: { ...runOpts, signal },
           });

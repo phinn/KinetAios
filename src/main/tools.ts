@@ -8,9 +8,10 @@ import dns from 'node:dns/promises';
 import { grepToolOutput } from './tool-spill';
 import { waitFor, formatWaitResult, inferWaitKind, WAIT_KINDS, type WaitKind, type WaitSpec } from './wait-for';
 import { formatPathMiss } from './did-you-mean';
-import { getRole, roleCatalogText } from './agent-roles';
+import { getRole, roleCatalogText, type RoleToolkit } from './agent-roles';
 import { resolvePlaybook, planTeamAssembly, playbookCatalogText, type TeamBudget } from './team-playbooks';
 import { registerTeamMeta, closeTeamMeta } from './team-meta';
+import { cleanupTeamWorktrees } from './team-worktree';
 import crypto from 'node:crypto';
 
 // 原子写:同目录 tmp 文件 + rename 替换。直接 writeFileSync 覆盖在写一半崩溃/断电时会留下
@@ -2789,7 +2790,64 @@ const teamClose: Tool = {
     const n = store.deleteTeam(teamId);
     closeBoard(teamId); // 黑板随团队关闭清理(P1-6:防注册表泄漏)
     closeTeamMeta(teamId); // 团队元数据同步清理
-    return `已关闭 team ${teamId}(删除 ${n} 个 member,黑板已清)`;
+    const cleared = cleanupTeamWorktrees(teamId); // 团队进化 3:成员 worktree 一并清理
+    return `已关闭 team ${teamId}(删除 ${n} 个 member,黑板已清${cleared ? `,清理 ${cleared} 个成员 worktree` : ''})`;
+  },
+};
+
+// ── team_merge / team_diff:成员 worktree 改动的复核与合回(团队进化 3,仅主 agent 可调)──
+const teamMerge: Tool = {
+  name: 'team_merge',
+  description:
+    '把某个成员(dev 工具包,在独立 worktree 里工作)的改动合回主工作区(git diff --binary → git apply --3way)。\n' +
+    '合回成功后该成员的 worktree 会被清理;冲突时保留 worktree 并报错(主工作区未冲突的文件不受影响)。只有主 agent 可调用(成员工具集不含本工具)。',
+  parameters: {
+    type: 'object',
+    properties: {
+      team_id: { type: 'string', description: '团队 id' },
+      member_name: { type: 'string', description: '成员名(assemble_team / spawn_team 时的 name)' },
+    },
+    required: ['team_id', 'member_name'],
+  },
+  async run(args) {
+    const teamId = String(args.team_id ?? '').trim();
+    const memberName = String(args.member_name ?? '').trim();
+    if (!teamId || !memberName) return '缺少 team_id 或 member_name';
+    const { mergeMemberWorktree } = await import('./team-worktree');
+    const r = mergeMemberWorktree(teamId, memberName);
+    if (!r.ok) return `合回失败: ${r.error ?? '未知错误'}`;
+    if (!r.files) return `✅ ${memberName} 没有需要合回的改动(worktree 已清理)`;
+    return `✅ 已把 ${memberName} 的改动合回主工作区(${r.files} 个文件)${r.output ? `\n${r.output.slice(0, 1000)}` : ''}`;
+  },
+};
+
+const teamDiff: Tool = {
+  name: 'team_diff',
+  description:
+    '查看某个成员(dev 工具包,在独立 worktree 里工作)相对基线的改动:文件清单(+N/-M)与补丁(截断到 4000 字符)。\n' +
+    '用于合回前复核或向用户汇报改动面;无 worktree(未以 dev 角色运行/已合回)会说明。',
+  parameters: {
+    type: 'object',
+    properties: {
+      team_id: { type: 'string' },
+      member_name: { type: 'string' },
+    },
+    required: ['team_id', 'member_name'],
+  },
+  async run(args) {
+    const teamId = String(args.team_id ?? '').trim();
+    const memberName = String(args.member_name ?? '').trim();
+    if (!teamId || !memberName) return '缺少 team_id 或 member_name';
+    const { memberWorktree, diffMemberWorktree, formatDiffSummary } = await import('./team-worktree');
+    const e = memberWorktree(teamId, memberName);
+    if (!e) return `成员 ${memberName} 没有 worktree(未以 dev 工具包运行,或已合回/已清理)`;
+    const d = diffMemberWorktree(teamId, memberName);
+    if (!d || !d.files.length) return `成员 ${memberName} 的工作区目前没有改动(${e.cwd})`;
+    let patch = '';
+    try {
+      patch = execFileSync('git', ['-C', e.path, 'diff', e.baseSha], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 30_000 });
+    } catch { /* 无补丁细节不影响摘要 */ }
+    return `worktree: ${e.cwd}(base ${e.baseSha.slice(0, 10)})\n${formatDiffSummary(d)}${patch ? `\n\n${patch.slice(0, 4000)}${patch.length > 4000 ? '\n…(已截断)' : ''}` : ''}`;
   },
 };
 
@@ -4546,7 +4604,7 @@ export function builtinTools(): Tool[] {
     : '';
   const dispatchWithRoles: Tool = roleNote ? { ...dispatchAgent, description: dispatchAgent.description + roleNote } : dispatchAgent;
   const teamWithRoles: Tool = roleNote ? { ...spawnTeam, description: spawnTeam.description + roleNote } : spawnTeam;
-  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchWithRoles, teamWithRoles, assembleTeam, teamBroadcast, teamSend, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
+  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchWithRoles, teamWithRoles, assembleTeam, teamBroadcast, teamSend, teamMerge, teamDiff, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
 }
 
 // 内置工具 + 用户插件(<userData>/plugins/*)贡献的工具。
@@ -4575,6 +4633,27 @@ export function readOnlyTools(bbCtx?: { teamId?: string }): Tool[] {
   // 团队黑板:member 可读共享工作区(notes/artifacts + 已缓存文件)。写侧由 host 自动落黑板。
   if (bbCtx?.teamId) tools.push(buildBlackboardReadTool(bbCtx.teamId));
   return tools;
+}
+
+// 团队进化 3:成员工具包按角色发放(不再一律只读),写权限仍受严格边界约束。
+// - readonly / research:现有只读集(含 web_fetch / web_search / 黑板读 / git_diff)
+// - visual:只读集 + 浏览器/截图/视觉校验/视频生成(营销团队能真的看页面、出素材)
+// - dev:writable=true 时追加 write_file / edit_file / shell —— 仅在独立 worktree(team-worktree.ts)
+//   且 sandbox=workspaceWrite 下传入;非 git 仓库无法隔离时 writable=false → 退回只读(输出补丁)。
+// 所有工具包都不含 dispatch_agent / team_* / assemble_team / workflow_* / spawn_* —— 成员不能递归组队。
+export function memberTools(opts: { teamId?: string; toolkit?: RoleToolkit; writable?: boolean } = {}): Tool[] {
+  const base = readOnlyTools({ teamId: opts.teamId });
+  if (opts.toolkit === 'visual') {
+    return [
+      ...base,
+      browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool,
+      browserEvalTool, browserScreenshotTool, browserTabsTool, screenshot, screenshot_window, verifyVisual, videoGen,
+    ];
+  }
+  if (opts.writable) {
+    return [...base, writeFile, editFile, shell];
+  }
+  return base;
 }
 
 // 沙箱检查:返回 string = 拦截(reason),返回 null = 放行。

@@ -19,12 +19,13 @@ import type { Provider } from './glm';
 import { runAgentLoop } from './AgentLoop';
 import type { AgentEvent } from '../shared/types';
 import * as store from './store';
-import { readOnlyTools } from './tools';
+import { memberTools } from './tools';
 import { getBoard, ensureBoard } from './blackboard';
 import { SUBAGENT_PROMPT, SUBAGENT_TIMEOUT_MS } from './engines';
 import { getSettings } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
-import { rolePromptAddon } from './agent-roles';
+import { getRole, rolePromptAddon } from './agent-roles';
+import { ensureMemberWorktree, diffMemberWorktree, memberDiffSummary, type MemberWorktree } from './team-worktree';
 
 const TEAM_TIMEOUT_MS = SUBAGENT_TIMEOUT_MS; // 单次 member 回答超时(与 dispatch_agent 对齐,8min)
 
@@ -68,7 +69,11 @@ export async function runMember(opts: {
   member: store.TeamMember;
   userMessage: string;
   runOpts: MemberRunOpts;
-}): Promise<{ newHistory: ChatMsg[]; answer: string; tokensIn: number; tokensOut: number; cacheRead: number; usd: number }> {
+}): Promise<{
+  newHistory: ChatMsg[]; answer: string; tokensIn: number; tokensOut: number; cacheRead: number; usd: number;
+  /** 团队进化 3:dev 工具包成员在独立 worktree 的改动概况(非 dev / 无 worktree → null) */
+  worktree?: { cwd: string; path: string; files: number; added: number; deleted: number } | null;
+}> {
   const { member, userMessage, runOpts } = opts;
   const { provider, snap, signal, cwd, confirm, convId, onTeamEvent } = runOpts;
   const history = parseMemberHistory(member.history);
@@ -83,6 +88,32 @@ export async function runMember(opts: {
   const memberPrompt = `# 团队成员身份\n你是 team "${member.team_id}" 中的成员 **${member.name}**(${member.role})。\n\n` +
     `# 团队领导指令\n${userMessage}\n\n` +
     `# 你的任务\n完成上述指令并用简洁中文汇报结论。不要假设其他成员的进度。`;
+
+  // 团队进化 3:角色工具包与写权限分层(方案 B)。
+  // - 角色命中角色库 → 用其 toolkit;未命中(旧式自定义职责文本)→ readonly。
+  // - dev 工具包:在独立 git worktree 中可写(ctx.cwd=worktree.cwd + sandbox=workspaceWrite),改完整理 diff 给主 agent 合回;
+  //   非 git 仓库 / 无 team_id 无法隔离 → 退回只读(输出改动清单与补丁),绝不在共享目录并发写。
+  const roleDef = getRole(member.role, cwd);
+  const toolkit = roleDef?.toolkit ?? 'readonly';
+  let memberCwd = cwd;
+  let writable = false;
+  let worktreeEntry: MemberWorktree | null = null;
+  let workspaceNote = '';
+  if (toolkit === 'dev') {
+    if (runOpts.teamId) {
+      const wt = ensureMemberWorktree(runOpts.teamId, member.name, cwd);
+      if (wt.ok) {
+        worktreeEntry = wt.entry;
+        memberCwd = wt.entry.cwd;
+        writable = true;
+        workspaceNote = `\n\n# 工作区\n你已在独立 git worktree 中工作: ${memberCwd}\n直接在此目录读写文件、执行命令;改动不会直接影响主仓库,结束后会以 diff 摘要交给主 agent,由主 agent 决定是否合回。`;
+      } else {
+        workspaceNote = `\n\n# 工作区说明\n无法为你隔离工作区(${wt.reason}) → 本次以只读方式工作:输出改动清单与补丁片段(文件:行号 + 改前/改后),不要尝试写文件或执行修改命令。`;
+      }
+    } else {
+      workspaceNote = '\n\n# 工作区说明\n当前不在团队上下文中(无 team_id),无法隔离工作区 → 以只读方式输出改动清单与补丁片段。';
+    }
+  }
 
   // 真实 LLM 用量记账:从 onEvent 聚合 cost 事件(tokensIn/tokensOut 是 API 返回的真实 token,
   // 此前用 content.length 字符数冒充,口径虚高 ~3-4 倍且把输出算进输入)。
@@ -122,7 +153,8 @@ export async function runMember(opts: {
   };
 
   const teamId = opts.runOpts.teamId;
-  const tools = readOnlyTools({ teamId }); // 黑板读工具在 readOnlyTools 内按 teamId 注入(无全局态)
+  // 团队进化 3:按角色工具包发放工具(dev 可写 worktree 内文件;visual 加浏览器/截图;其余只读)
+  const tools = memberTools({ teamId, toolkit, writable });
   // 团队进化 1:role 命中角色库 → 追加该角色的专业提示词与交付物格式;自定义职责文本保持原样
   const roleAddon = rolePromptAddon(member.role, cwd);
   let out: ChatMsg[];
@@ -131,14 +163,25 @@ export async function runMember(opts: {
     out = await runAgentLoop({
       provider,
       tools,
-      systemPrompt: SUBAGENT_PROMPT + roleAddon + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
+      systemPrompt: SUBAGENT_PROMPT + roleAddon + workspaceNote + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
       snapshot: snap,
       userInput: memberPrompt,
       history,
-      ctx: { cwd, confirm, convId, crossProjectMemory: opts.runOpts.crossProjectMemory, memberName: member.name, teamId },
+      ctx: {
+        cwd: memberCwd,
+        confirm,
+        convId,
+        crossProjectMemory: opts.runOpts.crossProjectMemory,
+        memberName: member.name,
+        teamId,
+        // 可写成员强制 workspaceWrite:write_file/edit_file 只能落在 worktree 内;shell 也在 worktree cwd 执行
+        ...(writable ? { sandbox: 'workspaceWrite' as const } : {}),
+      },
       signal: ac.signal,
       // OPT-14: member 轮数显式封顶(此前不传 → 吃用户全局 0=无限)
       maxTurns: subagentMaxTurnsOpt(limits),
+      // 团队进化 3:成员工具集本就小且角色专用(浏览器/截图/写文件),不做懒加载折叠 —— 全部直接可见
+      lazyTools: false,
       onEvent: wrappedOnEvent,
     });
     answer = out
@@ -153,6 +196,16 @@ export async function runMember(opts: {
     try {
       opts.runOpts.onEvent?.({ type: 'subagent', name: member.name, engine: 'team', outcome, ...guard.usage(), durationMs: Date.now() - memberT0 });
     } catch { /* 结算事件失败不拖垮主流程 */ }
+  }
+
+  // 团队进化 3:dev 成员的改动以 diff 摘要附在回答尾部 → 下一阶段(reviewer)/主 agent 可见;
+  // 同时把 worktree 概况随返回值带出(调用方可忽略)。主 agent 用 team_merge 合回。
+  let wtInfo: { cwd: string; path: string; files: number; added: number; deleted: number } | null = null;
+  if (worktreeEntry && teamId) {
+    const d = diffMemberWorktree(teamId, member.name);
+    wtInfo = { cwd: worktreeEntry.cwd, path: worktreeEntry.path, files: d?.files.length ?? 0, added: d?.added ?? 0, deleted: d?.deleted ?? 0 };
+    const summary = memberDiffSummary(teamId, member.name);
+    if (summary && answer) answer = `${answer}\n\n---\n${summary}`;
   }
 
   // 成功结论自动沉淀黑板(后续 member 可从 system prompt 摘要/kinet_bb_read 直接取,不再重复探查)。
@@ -177,7 +230,7 @@ export async function runMember(opts: {
       m.content = `[已折叠 ${m.content.length} 字符的工具结果]`;
     }
   }
-  return { newHistory: out, answer, tokensIn, tokensOut, cacheRead, usd: memberUsd };
+  return { newHistory: out, answer, tokensIn, tokensOut, cacheRead, usd: memberUsd, worktree: wtInfo };
 }
 
 /** member 成功回答后自动沉淀黑板(去重在 writeNote 内;失败/空回答不落) */
