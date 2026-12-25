@@ -8,6 +8,12 @@
 // 隐私铁律:只报长度/元数据,绝不报正文(args/result/消息文本/摘要内容一律不上 span)。
 // 传输:OTLP/HTTP JSON POST 到 endpoint(默认自动补 /v1/traces);失败落盘 userData/otlp-spool,
 // 下次导出或启动时续传(spool 上限 100 条,失败静默不拖累主流程)。采样率可配(0..1)。
+// OPT-7: 同一 turn 另导一份 OTLP metrics(/v1/metrics,Delta 聚合):
+//   kinetaios.llm.usage.tokens(按 input/output/cache_read/cache_creation)/ kinetaios.llm.calls / kinetaios.turn.cost.usd
+//   kinetaios.memory.inject.tokens(总量/原始)/ kinetaios.memory.section.tokens|bytes(按节 + state)
+//   kinetaios.compact.tokens(压缩前后直方图)/ kinetaios.compact.events
+//   kinetaios.tool.calls(按工具/结果/是否 spill,可算 spill 率)/ kinetaios.tool.duration_ms / kinetaios.approval.wait_ms
+// metrics 失败同样落 spool(文件名 m- 前缀,flush 时按内容路由到 /v1/metrics)。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -244,6 +250,261 @@ export function buildTurnSpans(convId: string, turnId: string, allEvents: EventR
   return spans;
 }
 
+// ── OPT-7: OTLP metrics(/v1/metrics) ──
+export interface OtlpMetricDataPoint {
+  attributes: OtlpAttr[];
+  startTimeUnixNano: string;
+  timeUnixNano: string;
+  asInt?: string;
+  asDouble?: number;
+}
+export interface OtlpHistogramDataPoint {
+  attributes: OtlpAttr[];
+  startTimeUnixNano: string;
+  timeUnixNano: string;
+  count: string;
+  sum: number;
+  bucketCounts: string[];
+  explicitBounds: number[];
+}
+export interface OtlpMetric {
+  name: string;
+  description?: string;
+  unit?: string;
+  // aggregationTemporality: 1 = DELTA(按 turn 导出), 2 = CUMULATIVE
+  sum?: { dataPoints: OtlpMetricDataPoint[]; aggregationTemporality: number; isMonotonic: boolean };
+  gauge?: { dataPoints: OtlpMetricDataPoint[] };
+  histogram?: { dataPoints: OtlpHistogramDataPoint[]; aggregationTemporality: number };
+}
+export interface OtlpMetricsPayload {
+  resourceMetrics: Array<{
+    resource: { attributes: OtlpAttr[] };
+    scopeMetrics: Array<{ scope: { name: string; version: string }; metrics: OtlpMetric[] }>;
+  }>;
+}
+export type OtlpAnyPayload = OtlpPayload | OtlpMetricsPayload;
+
+/** 时长直方图默认分桶(ms) */
+export const DURATION_BUCKETS_MS = [50, 100, 250, 500, 1000, 2500, 5000, 15000, 60000];
+/** token 直方图默认分桶 */
+export const TOKEN_BUCKETS = [500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000];
+
+function histPoint(
+  values: number[],
+  attributes: OtlpAttr[],
+  bounds: number[],
+  startNano: string,
+  endNano: string,
+): OtlpHistogramDataPoint {
+  const counts = new Array(bounds.length + 1).fill(0);
+  let sum = 0;
+  for (const raw of values) {
+    const v = Number.isFinite(raw) ? raw : 0;
+    sum += v;
+    let idx = bounds.findIndex((b) => v <= b);
+    if (idx < 0) idx = bounds.length;
+    counts[idx]++;
+  }
+  return {
+    attributes,
+    startTimeUnixNano: startNano,
+    timeUnixNano: endNano,
+    count: String(values.length),
+    sum,
+    bucketCounts: counts.map((n) => String(n)),
+    explicitBounds: bounds.slice(),
+  };
+}
+
+/**
+ * OPT-7: 把一轮事件折成 OTLP metrics payload(与 buildTurnSpans 同源同过滤)。
+ * 不采样(指标要连续);无指标可报时返回 null。隐私口径同 traces:只报数值/工具名/节 key,不带正文。
+ */
+export function buildOtlpMetricsPayload(
+  convId: string,
+  turnId: string,
+  allEvents: EventRow[],
+  meta: OtlpTurnMeta = {},
+): OtlpMetricsPayload | null {
+  const events = allEvents.filter((e) => e.turnId === turnId).sort((a, b) => a.seq - b.seq);
+  if (!events.length) return null;
+  const t0 = events[0]!.ts;
+  const t1 = Math.max(t0, events[events.length - 1]!.ts);
+  const startNano = nano(t0);
+  const endNano = nano(t1);
+  const metrics: OtlpMetric[] = [];
+
+  // 1) LLM 用量:input/output/cache_read/cache_creation 分开计数 → 面板可算缓存命中率
+  let tin = 0, tout = 0, cacheRead = 0, cacheCreate = 0, llmCalls = 0, costUSD = 0;
+  for (const ev of events) {
+    if (ev.type !== 'turn/meta') continue;
+    const d = ev.data as unknown as Record<string, unknown>;
+    if (d.source === 'sum') continue;
+    llmCalls++;
+    tin += Number(d.tokensIn ?? 0);
+    tout += Number(d.tokensOut ?? 0);
+    cacheRead += Number(d.cacheRead ?? 0);
+    cacheCreate += Number(d.cacheCreation ?? 0);
+    costUSD += Number(d.costUSD ?? 0);
+  }
+  if (llmCalls > 0) {
+    const pt = (type: string, v: number): OtlpMetricDataPoint => ({
+      attributes: [sAttr('kinetaios.token.type', type)],
+      startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(v)),
+    });
+    metrics.push({
+      name: 'kinetaios.llm.usage.tokens',
+      description: 'LLM 用量 token(按类型:input/output/cache_read/cache_creation)',
+      unit: '1',
+      sum: { dataPoints: [pt('input', tin), pt('output', tout), pt('cache_read', cacheRead), pt('cache_creation', cacheCreate)], aggregationTemporality: 1, isMonotonic: true },
+    });
+    metrics.push({
+      name: 'kinetaios.llm.calls',
+      description: 'LLM 调用次数',
+      unit: '1',
+      sum: { dataPoints: [{ attributes: [], startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(llmCalls) }], aggregationTemporality: 1, isMonotonic: true },
+    });
+    metrics.push({
+      name: 'kinetaios.turn.cost.usd',
+      description: '本轮 LLM 成本(USD)',
+      unit: 'USD',
+      gauge: { dataPoints: [{ attributes: [], startTimeUnixNano: startNano, timeUnixNano: endNano, asDouble: Number(costUSD.toFixed(6)) }] },
+    });
+  }
+
+  // 2) 记忆注入分节计量(OPT-1 的 context/inject 事件 → 指标)
+  const injects = events.filter((e) => e.type === 'context/inject');
+  if (injects.length) {
+    const d = injects[injects.length - 1]!.data as unknown as Record<string, unknown>;
+    const secs = Array.isArray(d.sections) ? (d.sections as Array<Record<string, unknown>>) : [];
+    metrics.push({
+      name: 'kinetaios.memory.inject.tokens',
+      description: '记忆注入估算 token(总量与原始量)',
+      unit: '1',
+      gauge: {
+        dataPoints: [
+          { attributes: [sAttr('kinetaios.memory.measure', 'total')], startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(Number(d.totalTokens ?? 0))) },
+          { attributes: [sAttr('kinetaios.memory.measure', 'raw')], startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(Number(d.rawTokens ?? 0))) },
+        ],
+      },
+    });
+    const secPts: OtlpMetricDataPoint[] = [];
+    const bytePts: OtlpMetricDataPoint[] = [];
+    for (const x of secs) {
+      const key = String(x.key ?? 'unknown');
+      const state = x.omitted === true ? 'omitted' : x.truncated === true ? 'truncated' : 'ok';
+      secPts.push({
+        attributes: [sAttr('kinetaios.memory.section', key), sAttr('kinetaios.memory.section.state', state)],
+        startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(Number(x.tokens ?? 0))),
+      });
+      bytePts.push({
+        attributes: [sAttr('kinetaios.memory.section', key)],
+        startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(Number(x.bytes ?? 0))),
+      });
+    }
+    if (secPts.length) {
+      metrics.push({ name: 'kinetaios.memory.section.tokens', description: '记忆注入分节 token(按 section/state)', unit: '1', gauge: { dataPoints: secPts } });
+      metrics.push({ name: 'kinetaios.memory.section.bytes', description: '记忆注入分节原始字节数', unit: 'By', gauge: { dataPoints: bytePts } });
+    }
+  }
+
+  // 3) 压缩事件 → 前后 token 直方图 + 事件计数(可按 fallback 看失败率)
+  const compacts = events.filter((e) => e.type === 'context/compact');
+  if (compacts.length) {
+    const buckets = new Map<string, { attrs: OtlpAttr[]; values: number[] }>();
+    let count = 0;
+    for (const e of compacts) {
+      const d = e.data as unknown as Record<string, unknown>;
+      count++;
+      const fb = d.fallback === true;
+      for (const [phase, val] of [['before', Number(d.beforeTokens ?? 0)], ['after', Number(d.afterTokens ?? 0)]] as const) {
+        const k = `${phase}|${fb}`;
+        let ent = buckets.get(k);
+        if (!ent) { ent = { attrs: [sAttr('kinetaios.compact.phase', phase), bAttr('kinetaios.compact.fallback', fb)], values: [] }; buckets.set(k, ent); }
+        ent.values.push(val);
+      }
+    }
+    metrics.push({
+      name: 'kinetaios.compact.tokens',
+      description: '上下文压缩前后 token 分布',
+      unit: '1',
+      histogram: { dataPoints: [...buckets.values()].map((ent) => histPoint(ent.values, ent.attrs, TOKEN_BUCKETS, startNano, endNano)), aggregationTemporality: 1 },
+    });
+    metrics.push({
+      name: 'kinetaios.compact.events',
+      description: '上下文压缩事件数',
+      unit: '1',
+      sum: { dataPoints: [{ attributes: [], startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(count) }], aggregationTemporality: 1, isMonotonic: true },
+    });
+  }
+
+  // 4) 工具调用 → 计数(按工具/结果/是否 spill,spill 率 = spilled true / 全部)、耗时与审批等待直方图
+  const tools = events.filter((e) => e.type === 'tool/call');
+  if (tools.length) {
+    const counts = new Map<string, { attrs: OtlpAttr[]; n: number }>();
+    const durByTool = new Map<string, number[]>();
+    const approvalVals: number[] = [];
+    for (const e of tools) {
+      const d = e.data as unknown as Record<string, unknown>;
+      const name = String(d.name ?? 'unknown');
+      const outcome = typeof d.outcome === 'string' ? d.outcome : 'unknown';
+      const spilled = typeof d.spilled === 'boolean' ? d.spilled : looksSpilled(typeof d.result === 'string' ? d.result : '');
+      const key = `${name}|${outcome}|${spilled}`;
+      let ent = counts.get(key);
+      if (!ent) { ent = { attrs: [sAttr('gen_ai.tool.name', name), sAttr('kinetaios.tool.outcome', outcome), bAttr('kinetaios.tool.spilled', spilled)], n: 0 }; counts.set(key, ent); }
+      ent.n++;
+      const dur = Math.max(0, Number(d.durationMs ?? 0));
+      const arr = durByTool.get(name);
+      if (arr) arr.push(dur); else durByTool.set(name, [dur]);
+      if (d.approvalWaitMs != null) approvalVals.push(Math.max(0, Number(d.approvalWaitMs) || 0));
+    }
+    metrics.push({
+      name: 'kinetaios.tool.calls',
+      description: '工具调用次数(按工具/结果/是否 spill)',
+      unit: '1',
+      sum: {
+        dataPoints: [...counts.values()].map((ent) => ({ attributes: ent.attrs, startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(ent.n) })),
+        aggregationTemporality: 1,
+        isMonotonic: true,
+      },
+    });
+    metrics.push({
+      name: 'kinetaios.tool.duration_ms',
+      description: '工具执行耗时分布(ms)',
+      unit: 'ms',
+      histogram: {
+        dataPoints: [...durByTool.entries()].map(([name, vals]) => histPoint(vals, [sAttr('gen_ai.tool.name', name)], DURATION_BUCKETS_MS, startNano, endNano)),
+        aggregationTemporality: 1,
+      },
+    });
+    if (approvalVals.length) {
+      metrics.push({
+        name: 'kinetaios.approval.wait_ms',
+        description: '审批等待耗时分布(ms)',
+        unit: 'ms',
+        histogram: {
+          dataPoints: [histPoint(approvalVals, [sAttr('kinetaios.approval.kind', 'tool')], DURATION_BUCKETS_MS, startNano, endNano)],
+          aggregationTemporality: 1,
+        },
+      });
+    }
+  }
+
+  if (!metrics.length) return null;
+  return {
+    resourceMetrics: [{
+      resource: {
+        attributes: [
+          sAttr('service.name', meta.serviceName || SERVICE_NAME),
+          sAttr('telemetry.sdk.name', SERVICE_NAME),
+          sAttr('telemetry.sdk.version', SDK_VERSION),
+        ],
+      },
+      scopeMetrics: [{ scope: { name: 'kinetaios', version: SDK_VERSION }, metrics }],
+    }],
+  };
+}
+
 /** OTLP/HTTP JSON payload(一个 turn 一个 payload) */
 export function buildOtlpPayload(convId: string, turnId: string, events: EventRow[], meta: OtlpTurnMeta = {}): OtlpPayload | null {
   const spans = buildTurnSpans(convId, turnId, events, meta);
@@ -272,6 +533,16 @@ export function tracesUrl(endpoint: string): string {
   return `${noSlash}/v1/traces`;
 }
 
+/** OPT-7: metrics endpoint 归一化(与 tracesUrl 同基址规则;…/v1/traces 换成 …/v1/metrics) */
+export function metricsUrl(endpoint: string): string {
+  const e = (endpoint || '').trim();
+  if (!e) return '';
+  const noSlash = e.replace(/\/+$/, '');
+  if (/\/v1\/metrics$/i.test(noSlash)) return noSlash;
+  if (/\/v1\/traces$/i.test(noSlash)) return noSlash.replace(/\/v1\/traces$/i, '/v1/metrics');
+  return `${noSlash}/v1/metrics`;
+}
+
 // ── 传输与 spool ──
 let fetchImpl: typeof fetch | null = null;
 let spoolDirOverride: string | null = null;
@@ -283,7 +554,7 @@ function spoolDir(): string {
 }
 const SPOOL_CAP = 100;
 
-export function spoolOtlpPayload(payload: OtlpPayload): void {
+export function spoolOtlpPayload(payload: OtlpAnyPayload): void {
   try {
     const dir = spoolDir();
     fs.mkdirSync(dir, { recursive: true });
@@ -293,15 +564,21 @@ export function spoolOtlpPayload(payload: OtlpPayload): void {
       const old = files.shift();
       if (old) fs.rmSync(path.join(dir, old), { force: true });
     }
-    const name = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}.json`;
+    // OPT-7: metrics payload 文件名加 m- 前缀(flush 时也能按内容 resourceMetrics 识别)
+    const isMetrics = 'resourceMetrics' in payload;
+    const name = `${isMetrics ? 'm-' : ''}${Date.now()}-${crypto.randomBytes(3).toString('hex')}.json`;
     fs.writeFileSync(path.join(dir, name), JSON.stringify(payload), 'utf8');
   } catch (e) {
     console.warn('[otlp] spool 写入失败:', (e as Error)?.message ?? e);
   }
 }
 
-async function postPayload(payload: OtlpPayload, cfg: Pick<OtlpSettings, 'endpoint' | 'authHeader'>): Promise<{ ok: boolean; error?: string }> {
-  const url = tracesUrl(cfg.endpoint);
+async function postPayload(
+  payload: OtlpAnyPayload,
+  cfg: Pick<OtlpSettings, 'endpoint' | 'authHeader'>,
+  urlOverride?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const url = urlOverride ?? tracesUrl(cfg.endpoint);
   if (!url) return { ok: false, error: 'endpoint 为空' };
   const f = fetchImpl ?? fetch;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -337,8 +614,9 @@ export async function flushSpooledOtlp(cfg?: Pick<OtlpSettings, 'enabled' | 'end
   for (const f of files) {
     const fp = path.join(dir, f);
     try {
-      const payload = JSON.parse(fs.readFileSync(fp, 'utf8')) as OtlpPayload;
-      const r = await postPayload(payload, c);
+      const payload = JSON.parse(fs.readFileSync(fp, 'utf8')) as OtlpAnyPayload;
+      const isMetrics = 'resourceMetrics' in payload;
+      const r = await postPayload(payload, c, isMetrics ? metricsUrl(c.endpoint) : tracesUrl(c.endpoint));
       if (r.ok) {
         sent++;
         try { fs.rmSync(fp, { force: true }); } catch { /* ignore */ }
@@ -363,7 +641,7 @@ export async function exportTurnOtlp(
   turnId: string,
   meta: OtlpTurnMeta = {},
   cfgOverride?: OtlpSettings,
-): Promise<{ ok: boolean; skipped?: boolean; error?: string; spans?: number }> {
+): Promise<{ ok: boolean; skipped?: boolean; error?: string; spans?: number; metrics?: number; metricsError?: string }> {
   const cfg = cfgOverride ?? getSettings().otlp;
   if (!cfg?.enabled || !cfg.endpoint) return { ok: false, skipped: true };
   let events: EventRow[];
@@ -373,13 +651,30 @@ export async function exportTurnOtlp(
     return { ok: false, error: (e as Error)?.message ?? String(e) };
   }
   const payload = buildOtlpPayload(convId, turnId, events, { ...meta, sampleRate: meta.sampleRate ?? cfg.sampleRate });
-  if (!payload) return { ok: true, skipped: true };
+  // OPT-7: metrics 与采样无关(指标需要连续);events 已在手,同一份数据折出 metrics payload
+  const metricsPayload = buildOtlpMetricsPayload(convId, turnId, events, meta);
+  if (!payload && !metricsPayload) return { ok: true, skipped: true };
   // 借这次机会顺手续传历史 spool(失败不影响本轮)
   try { await flushSpooledOtlp(cfg); } catch { /* ignore */ }
-  const r = await postPayload(payload, cfg);
-  if (!r.ok) {
-    spoolOtlpPayload(payload);
-    return { ok: false, error: r.error };
+  let spans: number | undefined;
+  if (payload) {
+    const r = await postPayload(payload, cfg);
+    if (!r.ok) {
+      spoolOtlpPayload(payload);
+      if (metricsPayload) spoolOtlpPayload(metricsPayload);
+      return { ok: false, error: r.error };
+    }
+    spans = payload.resourceSpans[0]!.scopeSpans[0]!.spans.length;
   }
-  return { ok: true, spans: payload.resourceSpans[0]!.scopeSpans[0]!.spans.length };
+  let metrics: number | undefined;
+  let metricsError: string | undefined;
+  if (metricsPayload) {
+    const mr = await postPayload(metricsPayload, cfg, metricsUrl(cfg.endpoint));
+    if (mr.ok) metrics = metricsPayload.resourceMetrics[0]!.scopeMetrics[0]!.metrics.length;
+    else {
+      metricsError = mr.error;
+      spoolOtlpPayload(metricsPayload);
+    }
+  }
+  return { ok: true, spans, metrics, ...(metricsError ? { metricsError } : {}) };
 }
