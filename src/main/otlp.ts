@@ -203,6 +203,24 @@ export function buildTurnSpans(convId: string, turnId: string, allEvents: EventR
         startTimeUnixNano: nano(ev.ts), endTimeUnixNano: nano(ev.ts),
         attributes: attrs, status: { code: 0 },
       });
+    } else if (type === 'context/ledger') {
+      // OPT-11: 上下文账单(分节 token 估算;只报数值不报正文)
+      const secs = Array.isArray(d.sections) ? (d.sections as Array<Record<string, unknown>>) : [];
+      const attrs: OtlpAttr[] = [
+        iAttr('kinetaios.context.total_tokens', Number(d.totalTokens ?? 0)),
+        iAttr('kinetaios.context.window_tokens', Number(d.windowTokens ?? 0)),
+        dAttr('kinetaios.context.usage', Number(d.usage ?? 0)),
+      ];
+      for (const x of secs) {
+        const k = sectionAttrKey(String(x.key ?? ''));
+        attrs.push(iAttr(`kinetaios.context.section.${k}.tokens`, Number(x.tokens ?? 0)));
+      }
+      childSpans.push({
+        traceId, spanId: spanIdOf(traceId, `ledger:${ev.seq}`), parentSpanId: rootId,
+        name: 'context.ledger', kind: 1,
+        startTimeUnixNano: nano(ev.ts), endTimeUnixNano: nano(ev.ts),
+        attributes: attrs, status: { code: 0 },
+      });
     } else if (type === 'turn/error') {
       hadError = true;
     } else if (type === 'team/tool') {
@@ -406,6 +424,32 @@ export function buildOtlpMetricsPayload(
       metrics.push({ name: 'kinetaios.memory.section.tokens', description: '记忆注入分节 token(按 section/state)', unit: '1', gauge: { dataPoints: secPts } });
       metrics.push({ name: 'kinetaios.memory.section.bytes', description: '记忆注入分节原始字节数', unit: 'By', gauge: { dataPoints: bytePts } });
     }
+  }
+
+  // 2b) 上下文账单(OPT-11 的 context/ledger 事件 → 指标):最后一轮的分节占用 + 窗口利用率
+  const ledgers = events.filter((e) => e.type === 'context/ledger');
+  if (ledgers.length) {
+    const d = ledgers[ledgers.length - 1]!.data as unknown as Record<string, unknown>;
+    const secs = Array.isArray(d.sections) ? (d.sections as Array<Record<string, unknown>>) : [];
+    if (secs.length) {
+      metrics.push({
+        name: 'kinetaios.context.tokens',
+        description: '单次请求上下文分节 token 估算(system/tools/memory/summaries/toolResults/history)',
+        unit: '1',
+        gauge: {
+          dataPoints: secs.map((x) => ({
+            attributes: [sAttr('kinetaios.context.section', String(x.key ?? 'unknown'))],
+            startTimeUnixNano: startNano, timeUnixNano: endNano, asInt: String(Math.round(Number(x.tokens ?? 0))),
+          })),
+        },
+      });
+    }
+    metrics.push({
+      name: 'kinetaios.context.usage_ratio',
+      description: '上下文估算占用 / 模型窗口(0~1+)',
+      unit: '1',
+      gauge: { dataPoints: [{ attributes: [], startTimeUnixNano: startNano, timeUnixNano: endNano, asDouble: Number(d.usage ?? 0) }] },
+    });
   }
 
   // 3) 压缩事件 → 前后 token 直方图 + 事件计数(可按 fallback 看失败率)

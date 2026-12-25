@@ -750,6 +750,8 @@ export type AgentEvent =
   | { type: 'context'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean } // 上下文压缩事件 → renderer 可视化
   // OPT-1: 记忆注入分节计量(每轮注入前发一次;不改变 UI 状态,只进事件流/OTLP)
   | { type: 'context/injected'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
+  // OPT-11: 上下文账单(每次发起模型请求前发一次;把窗口拆成 system/tools/memory/summaries/toolResults/history 六节;不改 UI 状态,只进事件流/OTLP)
+  | { type: 'context/ledger'; totalTokens: number; windowTokens: number; usage: number; sections: ContextLedgerSection[] }
   | { type: 'traj'; records: TrajRecord[] } // 轨迹:本轮模型真实看到的 messages 快照(含 system/记忆注入/压缩摘要)
   // 任务清单卡(DSH 式):引擎调 todo_write 时整表替换,renderer 渲染逐项状态卡
   | { type: 'todo'; todos: TodoItem[] }
@@ -773,6 +775,13 @@ export interface ContextSectionStat {
   budgetTokens: number;
   truncated: boolean;
   omitted: boolean;
+}
+
+/** OPT-11: 上下文账单分节 —— 一次请求实际发送内容的组成(只报 token 估算,不含正文) */
+export type ContextLedgerSectionKey = 'system' | 'tools' | 'memory' | 'summaries' | 'toolResults' | 'history';
+export interface ContextLedgerSection {
+  key: ContextLedgerSectionKey;
+  tokens: number;
 }
 
 // 任务清单条目。status 语义:pending 待做 / in_progress 进行中(一次最好只有一个)/ completed 完成。
@@ -933,6 +942,8 @@ export type ConvEvent =
   | { type: 'context/compact'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean }
   // OPT-1: 记忆注入分节计量事件(每轮一条;考古/OTLP 可见「钱花在哪一节」)
   | { type: 'context/inject'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
+  // OPT-11: 上下文账单(每轮每步一条;把窗口占用拆成六节;只含 token 数值,不含正文)
+  | { type: 'context/ledger'; totalTokens: number; windowTokens: number; usage: number; sections: ContextLedgerSection[] }
   | { type: 'goal/set'; goal: string }
   | { type: 'goal/clear' }
   | { type: 'goal/complete'; rounds: number } // goal loop 检测到 [GOAL_COMPLETE]:持久存证(rounds = 实际推进的轮数)
@@ -1836,6 +1847,9 @@ export function applyEvent(conv: Conversation, ev: AgentEvent): void {
       break;
     case 'context/injected':
       // OPT-1: 注入计量只进事件流/OTLP,不改 UI 状态(statusNote/traj 不动)
+      break;
+    case 'context/ledger':
+      // OPT-11: 上下文账单只进事件流/OTLP,不改 UI 状态
       break;
     case 'sessionStarted':
       conv.engineSessionId = ev.id;

@@ -1518,6 +1518,16 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
           sections: ev.sections,
         });
         break;
+      case 'context/ledger':
+        // OPT-11: 上下文账单落事件流(每次请求一条;六节 token + 窗口利用率,不含正文)
+        store.appendEvent(conv.id, t.id, {
+          type: 'context/ledger',
+          totalTokens: ev.totalTokens,
+          windowTokens: ev.windowTokens,
+          usage: ev.usage,
+          sections: ev.sections,
+        });
+        break;
       case 'context':
         // P2-1: 压缩事件(成功/失败回退)落事件流:考古可见「哪次压缩失败了、为什么、回退到哪个模型」。
         store.appendEvent(conv.id, t.id, {

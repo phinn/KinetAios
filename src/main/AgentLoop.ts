@@ -10,7 +10,8 @@ import { getSettings, snapshot as settingsSnapshot } from './settings';
 import { contextWindowFor } from './model-caps';
 import { pullSteer, steerMessage } from './steer';
 import { runPreToolUseHooks, runPostToolUseHooks } from './hooks';
-import { planToolset, mergeDynamicTools } from './tool-catalog';
+import { planToolset, mergeDynamicTools, estimateToolTokens } from './tool-catalog';
+import { buildContextLedger } from './context-ledger';
 // shell 命令的只读判定(与 main.ts 的 confirm 白名单同源)—— 用来识别「探查」调用
 import { isReadOnlyCommand } from './shell-readonly';
 import fs from 'node:fs';
@@ -429,6 +430,22 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
     ? [{ role: 'user', content: memoryBlock, _memory: true }]
     : [];
 
+  // OPT-11: 发起模型请求前发一条上下文账单(只含分节 token 估算,不含正文)。
+  // 用本次真正发送的 view(折叠/裁剪后)+ 当前激活工具集计量 → 一眼看出窗口被谁占了。
+  const emitContextLedger = (view: ChatMsg[], activeTools: Tool[]): void => {
+    try {
+      let win = 0;
+      try { win = contextWindowFor(snapshot.model); } catch { win = 0; }
+      const led = buildContextLedger({
+        messages: view,
+        toolsTokens: estimateToolTokens(activeTools),
+        tokensOf: (ms) => estTokenCount(ms, snapshot.apiProtocol),
+        windowTokens: win,
+      });
+      onEvent({ type: 'context/ledger', totalTokens: led.totalTokens, windowTokens: led.windowTokens, usage: led.usage, sections: led.sections });
+    } catch { /* 计量失败不阻断请求 */ }
+  };
+
   let messages: ChatMsg[] = [{ role: 'system', content: systemPrompt }, ...history];
   // 多模态:解析 \x00IMAGES[...]\\x00 标记,将图片转为 OpenAI vision content parts。
   const imgMatch = userInput.match(/\x00IMAGES(\[.+?\])\x00/s);
@@ -556,6 +573,8 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
         onEvent({ type: 'context', action: 'trimmed', beforeTokens: estTokenCount(messages, snapshot.apiProtocol), afterTokens: estTokenCount(view, snapshot.apiProtocol) } as AgentEvent & { type: 'context' });
         onEvent({ type: 'status', text: `♻️ 已折叠 ${folded} 条早期工具结果(省 ~${Math.round(savedTokens / 1000)}K tokens,重调同一工具可取回)` });
       }
+      // OPT-11: 上下文账单(分节 token;与本次请求同一份 view / defs)
+      emitContextLedger(view, curTools);
       completion = await provider.streamComplete(view, defs, snapshot, signal, (tok, kind) =>
         // kind='reason' → 思维链增量事件(reasoning token 不进正文 answer,由 renderer 独立渲染折叠卡)。
         // kind 缺省 = 正文 token(旧路径,行为不变)。
