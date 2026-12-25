@@ -16,6 +16,7 @@ import type { EventRow } from './store';
 import { loadEvents } from './store';
 import { getSettings } from './settings';
 import type { OtlpSettings } from '../shared/types';
+import { sectionAttrKey } from './memory-budget';
 
 type OtlpValue = { stringValue: string } | { intValue: string } | { doubleValue: number } | { boolValue: boolean };
 export interface OtlpAttr { key: string; value: OtlpValue }
@@ -172,6 +173,29 @@ export function buildTurnSpans(convId: string, turnId: string, allEvents: EventR
           iAttr('kinetaios.context.messages_before', Number(d.before ?? 0)),
           iAttr('kinetaios.context.messages_after', Number(d.after ?? 0)),
         ],
+      });
+    } else if (type === 'context/inject') {
+      // OPT-1: 记忆注入分节计量(只报 key/长度/token,与 #70406 的 section 字节直方图同口径)
+      const secs = Array.isArray(d.sections) ? (d.sections as Array<Record<string, unknown>>) : [];
+      const attrs: OtlpAttr[] = [
+        iAttr('kinetaios.memory.total_tokens', Number(d.totalTokens ?? 0)),
+        iAttr('kinetaios.memory.raw_tokens', Number(d.rawTokens ?? 0)),
+        iAttr('kinetaios.memory.section_count', secs.length),
+        iAttr('kinetaios.memory.truncated_sections', secs.filter((x) => x.truncated === true).length),
+        iAttr('kinetaios.memory.omitted_sections', secs.filter((x) => x.omitted === true).length),
+      ];
+      for (const x of secs) {
+        const k = sectionAttrKey(String(x.key ?? ''));
+        attrs.push(iAttr(`kinetaios.memory.section.${k}.tokens`, Number(x.tokens ?? 0)));
+        attrs.push(iAttr(`kinetaios.memory.section.${k}.bytes`, Number(x.bytes ?? 0)));
+        if (x.truncated === true) attrs.push(bAttr(`kinetaios.memory.section.${k}.truncated`, true));
+        if (x.omitted === true) attrs.push(bAttr(`kinetaios.memory.section.${k}.omitted`, true));
+      }
+      childSpans.push({
+        traceId, spanId: spanIdOf(traceId, `inject:${ev.seq}`), parentSpanId: rootId,
+        name: 'context.inject', kind: 1,
+        startTimeUnixNano: nano(ev.ts), endTimeUnixNano: nano(ev.ts),
+        attributes: attrs, status: { code: 0 },
       });
     } else if (type === 'turn/error') {
       hadError = true;

@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import type { AgentEvent, ChatMsg, Conversation, ContextMode, EngineKind, Turn } from '../shared/types';
 import { applyEvent, newTurn, rid } from '../shared/types';
-import { estTokenCount } from './AgentLoop';
+import { estTokenCount, getTokenCoef } from './AgentLoop';
+import { buildMemoryBlock, type BuiltMemoryBlock, type MemorySectionInput } from './memory-budget';
 import * as store from './store';
 import { getSettings, snapshot } from './settings';
 import { drainApprovalWaits } from './approval-timing';
@@ -845,9 +846,12 @@ export class TaskManager {
 
     // 保存 run promise:detach 模式立即返回,阻塞模式在函数尾部 await 它。
     // Keep the run promise: detach resolves early; blocking mode awaits it below.
+    const memo = await this.memoryBlock(conv);
+    // OPT-1: 注入分节计量进事件流/OTLP(只报长度与 token,不带正文)
+    this.applyAndPersist(conv, id, { type: 'context/injected', totalTokens: memo.totalTokens, rawTokens: memo.rawTotalTokens, sections: memo.stats }, prompt, ac.signal);
     const runPromise = engine.run({
       conv,
-      memoryBlock: await this.memoryBlock(conv),
+      memoryBlock: memo.block,
       rulesBlock: loadRulesBlock(conv.cwd),
       contextBlock: loadContextBlock(conv.cwd) + hookBlock,
       skillBlock,
@@ -1197,9 +1201,11 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
       const loopTurn = conv.turns[conv.turns.length - 1];
       if (isDirectFamily(conv.engine) && loopTurn) loopTurn.histStart = conv.directHistory?.length ?? 0;
 
+      const memoGoal = await this.memoryBlock(conv);
+      this.applyAndPersist(conv, id, { type: 'context/injected', totalTokens: memoGoal.totalTokens, rawTokens: memoGoal.rawTotalTokens, sections: memoGoal.stats }, nextPrompt, ac.signal);
       await engine.run({
         conv,
-        memoryBlock: await this.memoryBlock(conv),
+        memoryBlock: memoGoal.block,
         rulesBlock: loadRulesBlock(conv.cwd),
         contextBlock: loadContextBlock(conv.cwd),
         signal: ac.signal,
@@ -1501,6 +1507,15 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
         });
         break;
       }
+      case 'context/injected':
+        // OPT-1: 记忆注入分节计量落事件流(每轮一条;只含 key/长度/token,不含正文)
+        store.appendEvent(conv.id, t.id, {
+          type: 'context/inject',
+          totalTokens: ev.totalTokens,
+          rawTokens: ev.rawTokens,
+          sections: ev.sections,
+        });
+        break;
       case 'context':
         // P2-1: 压缩事件(成功/失败回退)落事件流:考古可见「哪次压缩失败了、为什么、回退到哪个模型」。
         store.appendEvent(conv.id, t.id, {
@@ -1544,8 +1559,13 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
 
   // Inject into the system prompt (Direct) / --append-system-prompt (Claude) / prompt prefix (Codex).
   // P0: Memory Blocks(结构化常驻记忆,XML-like 格式注入)+ 检索式记忆(embedding/FTS5)+ episodic 摘要。
-  private async memoryBlock(conv: Conversation): Promise<string> {
-    let out = '';
+  /**
+   * 长期记忆注入块(OPT-1):按节收集 → buildMemoryBlock 做单节 token 配额截断 + 总预算按优先级省略,
+   * 返回 { block, stats }。stats 随 context/injected 事件进事件流与 OTLP(每节 chars/bytes/tokens),
+   * 块文本本身不再无上限拼接。
+   */
+  private async memoryBlock(conv: Conversation): Promise<BuiltMemoryBlock> {
+    const sections: MemorySectionInput[] = [];
     // 跨项目记忆开关:false = 自动注入也只看本会话(+无归属全局记忆),与 recall_memory 工具同规则。
     const restrict = conv.crossProjectMemory === true ? undefined : conv.id;
 
@@ -1557,17 +1577,21 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     // any other project's todos inside them, or actionable lines like "remaining gate:
     // …" hijack the worker into a sibling project.
     if (conv.goal?.trim()) {
-      out += `\n\n# 🎯 本会话目标(最高优先级,先读这个)\n${conv.goal.trim()}\n下面注入的 memory_blocks 是跨项目全局记忆。**只有本会话目标优先**:记忆块中与其它项目相关的目标/待办/闸门(如其它 App 的上架、素材、提交事项)一律不作为本会话的工作依据,也不要顺着它们行动;除非用户在本会话消息里明确要求。`;
+      sections.push({
+        key: 'goal',
+        content: `# 🎯 本会话目标(最高优先级,先读这个)\n${conv.goal.trim()}\n下面注入的 memory_blocks 是跨项目全局记忆。**只有本会话目标优先**:记忆块中与其它项目相关的目标/待办/闸门(如其它 App 的上架、素材、提交事项)一律不作为本会话的工作依据,也不要顺着它们行动;除非用户在本会话消息里明确要求。`,
+      });
     }
     const blocks = store.loadMemoryBlocks();
     const activeBlocks = blocks.filter((b) => b.value.trim());
     if (activeBlocks.length) {
-      out += '\n\n<memory_blocks>';
+      let mb = '<memory_blocks>';
       for (const b of activeBlocks) {
-        out += `\n<${b.label}>\n${b.value}\n</${b.label}>`;
+        mb += `\n<${b.label}>\n${b.value}\n</${b.label}>`;
       }
-      out += '\n</memory_blocks>';
-      out += '\n\n💡 你可以用 memory_replace / memory_append 工具更新这些记忆块(例如发现 project_context 过时了)。注意:更新前先对照本会话目标——不要把其它项目的进展写成本会话的成果,也不要反过来。';
+      mb += '\n</memory_blocks>';
+      mb += '\n\n💡 你可以用 memory_replace / memory_append 工具更新这些记忆块(例如发现 project_context 过时了)。注意:更新前先对照本会话目标——不要把其它项目的进展写成本会话的成果,也不要反过来。';
+      sections.push({ key: 'memoryBlocks', content: mb });
     }
 
     // ── 会话级事实锚点(remember_fact):自动注入,模型不必自觉 recall(2026-09 接线)──
@@ -1575,7 +1599,7 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     const facts = store.factsAsBlock(conv.id);
     if (facts) {
       const capped = facts.length > 1500 ? facts.slice(0, 1500) + '\n…(已截断 — 用 recall_fact(key) 取全文)' : facts;
-      out += `\n\n## 会话事实锚点(remember_fact 存,recall_fact 取)\n${capped}`;
+      sections.push({ key: 'facts', content: `## 会话事实锚点(remember_fact 存,recall_fact 取)\n${capped}` });
     }
 
     // 构造检索 query:2026-09 修复主题稀释 — 修前 3 条拼接 500 字符多主题互混;
@@ -1618,16 +1642,18 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     if (rules.length) {
       const iron = rules.slice(0, 10);
       iron.forEach((r) => ironIds.add(r.id));
-      out += '\n\n## ⚠️ 铁律(违反过、付出过代价,执行相关动作前必须核对)\n';
-      out += iron.map((r) => `- ${r.content}${r.strikes > 0 ? `(犯过 ${r.strikes} 次)` : ''}`).join('\n');
-      if (rules.length > iron.length) out += `\n…(另有 ${rules.length - iron.length} 条铁律未展示,recall_memory 可查)`;
+      let rtxt = '## ⚠️ 铁律(违反过、付出过代价,执行相关动作前必须核对)\n';
+      rtxt += iron.map((r) => `- ${r.content}${r.strikes > 0 ? `(犯过 ${r.strikes} 次)` : ''}`).join('\n');
+      if (rules.length > iron.length) rtxt += `\n…(另有 ${rules.length - iron.length} 条铁律未展示,recall_memory 可查)`;
+      sections.push({ key: 'rules', content: rtxt });
     }
     // ── 热区(④):近期被纠正的规则,超出铁律区容量的也在这里强制在场 ──
     // 显著期 = max(3天, strikes×2天),模拟「刚被骂过的错记得最牢」。
     const hot = store.hotRules(ironIds);
     if (hot.length) {
-      out += '\n\n## 🔥 近期被纠正(重点盯防)\n';
-      out += hot.map((r) => `- ${r.content}(犯过 ${r.strikes} 次,最近一次:${new Date(r.struckAt!).toISOString().slice(0, 10)})`).join('\n');
+      let htxt = '## 🔥 近期被纠正(重点盯防)\n';
+      htxt += hot.map((r) => `- ${r.content}(犯过 ${r.strikes} 次,最近一次:${new Date(r.struckAt!).toISOString().slice(0, 10)})`).join('\n');
+      sections.push({ key: 'hotRules', content: htxt });
     }
 
     // ── Lessons(hindsight 式任务教训,2026-10)──
@@ -1637,42 +1663,52 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     if (conv.cwd) {
       const lessons = store.loadLessons(conv.cwd, 8);
       if (lessons.length) {
-        out += '\n\n## 📒 项目教训(本仓库踩过的坑,动手前先核对)\n';
-        out += lessons
+        let ltxt = '## 📒 项目教训(本仓库踩过的坑,动手前先核对)\n';
+        ltxt += lessons
           .map((l) => `- ${l.scopeCwd ? '' : '[全局] '}${l.content}(${new Date(l.createdAt * 1000).toISOString().slice(0, 10)})`)
           .join('\n');
+        sections.push({ key: 'lessons', content: ltxt });
       }
     }
 
     if (limited.length) {
-      out += '\n\n## 关于用户(长期记忆,回答时参考)\n' + limited.map((m) => `- ${m}`).join('\n');
+      let mtxt = '## 关于用户(长期记忆,回答时参考)\n' + limited.map((m) => `- ${m}`).join('\n');
       const allCount = store.memoryCount();
       if (allCount > limited.length) {
-        out += `\n…(共 ${allCount} 条记忆,根据当前对话检索注入 ${limited.length} 条)`;
+        mtxt += `\n…(共 ${allCount} 条记忆,根据当前对话检索注入 ${limited.length} 条)`;
       }
+      sections.push({ key: 'memories', content: mtxt });
     }
     // 知识图谱三元组注入。
     if (query) {
       const triples = store.searchMemoryTriples(query, 5, restrict);
       if (triples.length) {
-        out += '\n\n## 用户知识图谱(语义关系)\n' + triples.map((t) => `- ${t.subject} —${t.predicate}→ ${t.object}`).join('\n');
+        sections.push({
+          key: 'triples',
+          content: '## 用户知识图谱(语义关系)\n' + triples.map((t) => `- ${t.subject} —${t.predicate}→ ${t.object}`).join('\n'),
+        });
       }
     }
     // ── P2: Episodic Memory(最近会话摘要,帮助回忆"上次做了什么")──
     // 跨项目记忆关闭 → 只取本会话自己的摘要(避免其他任务线的摘要混入导致指令串扰)。
     const episodes = restrict ? store.loadEpisodicMemories(20).filter((e) => e.convId === conv.id).slice(0, 5) : store.loadEpisodicMemories(5);
     if (episodes.length) {
-      out += '\n\n## 最近会话摘要\n' + episodes.map((e) => {
+      let etxt = '## 最近会话摘要\n' + episodes.map((e) => {
         const date = new Date(e.createdAt).toISOString().slice(0, 10);
         return `- [${date}] (⭐${e.importance}) ${e.summary}`;
       }).join('\n');
       const totalEp = store.episodicMemoryCount();
       if (totalEp > episodes.length) {
-        out += `\n…(共 ${totalEp} 条会话摘要,显示最近 ${episodes.length} 条)`;
+        etxt += `\n…(共 ${totalEp} 条会话摘要,显示最近 ${episodes.length} 条)`;
       }
+      sections.push({ key: 'episodes', content: etxt });
     }
-    if (conv.cwd) out += `\n\n## 当前工作目录\n${conv.cwd}`;
-    return out;
+    if (conv.cwd) sections.push({ key: 'cwd', content: `## 当前工作目录\n${conv.cwd}` });
+
+    // 口径与当前协议校准系数一致(默认 0.75)
+    let coef = 0.75;
+    try { coef = getTokenCoef(snapshot().apiProtocol); } catch { /* 设置未就绪时按默认 */ }
+    return buildMemoryBlock(sections, { coef });
   }
 
   // 三级回退检索:embedding cosine → FTS5 → recent-N 兜底。

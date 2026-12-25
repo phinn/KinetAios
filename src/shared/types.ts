@@ -742,6 +742,8 @@ export type AgentEvent =
   | { type: 'sessionStarted'; id: string } // CLI engines (claude/codex) report their session id for --resume
   // P2-1: fallback=true 表示压缩失败/摘要为空 → 已跳过摘要仅保留最近消息;reason=原因;model=实际摘要模型;modelFallback=摘要模型发生回退
   | { type: 'context'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean } // 上下文压缩事件 → renderer 可视化
+  // OPT-1: 记忆注入分节计量(每轮注入前发一次;不改变 UI 状态,只进事件流/OTLP)
+  | { type: 'context/injected'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
   | { type: 'traj'; records: TrajRecord[] } // 轨迹:本轮模型真实看到的 messages 快照(含 system/记忆注入/压缩摘要)
   // 任务清单卡(DSH 式):引擎调 todo_write 时整表替换,renderer 渲染逐项状态卡
   | { type: 'todo'; todos: TodoItem[] }
@@ -754,6 +756,18 @@ export type AgentEvent =
   //   'transient'     — 瞬时 API 错误(限流/网络/5xx),已退避重试耗尽
   //   'contextTooLong'— 上下文超窗口(即便 nuclear 裁剪后仍超)
   | { type: 'error'; message: string; kind?: 'maxTurns' | 'transient' | 'contextTooLong' };
+
+/** OPT-1: 记忆注入单节计量(只报长度/token,不带正文) */
+export interface ContextSectionStat {
+  key: string;
+  chars: number;
+  bytes: number;
+  rawTokens: number;
+  tokens: number;
+  budgetTokens: number;
+  truncated: boolean;
+  omitted: boolean;
+}
 
 // 任务清单条目。status 语义:pending 待做 / in_progress 进行中(一次最好只有一个)/ completed 完成。
 export interface TodoItem {
@@ -909,6 +923,8 @@ export type ConvEvent =
   | { type: 'context/edit'; before: number; after: number } // 手动编辑上下文:记条数变化(前后文不入事件流,见 turns.traj)
   // P2-1: 自动压缩结果存证(含失败回退:fallback=true + reason;model=实际摘要模型;modelFallback=摘要模型回退)
   | { type: 'context/compact'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean }
+  // OPT-1: 记忆注入分节计量事件(每轮一条;考古/OTLP 可见「钱花在哪一节」)
+  | { type: 'context/inject'; totalTokens: number; rawTokens: number; sections: ContextSectionStat[] }
   | { type: 'goal/set'; goal: string }
   | { type: 'goal/clear' }
   | { type: 'goal/complete'; rounds: number } // goal loop 检测到 [GOAL_COMPLETE]:持久存证(rounds = 实际推进的轮数)
@@ -1809,6 +1825,9 @@ export function applyEvent(conv: Conversation, ev: AgentEvent): void {
           ? `已自动压缩 ${ev.beforeTokens} → ${ev.afterTokens} tokens(早期对话摘要${ev.model ? ` · ${ev.model}${ev.modelFallback ? '(回退)' : ''}` : ''})`
           : `上下文过长,已裁剪 ${ev.beforeTokens} → ${ev.afterTokens} tokens`;
       }
+      break;
+    case 'context/injected':
+      // OPT-1: 注入计量只进事件流/OTLP,不改 UI 状态(statusNote/traj 不动)
       break;
     case 'sessionStarted':
       conv.engineSessionId = ev.id;
