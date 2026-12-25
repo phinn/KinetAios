@@ -25,6 +25,7 @@ const SPILL_SLIM_CONTENT = 500;
 // ── 工具输出溢出落盘(context-mode 式,2026-10)──
 import { spillToolOutput } from './tool-spill';
 import { charCapForTokens, truncateByCharCap, toolCharBudget, toolOutputStats } from './tool-budget';
+import { imageCharsEstimate } from './image-tokens';
 
 
 // ── 删前全文备份(spill to file,2026-10-15)──
@@ -1247,19 +1248,21 @@ function coefFor(proto?: string): number {
   return tokenCoefByProto[k];
 }
 // 消息字符体积 = content + tool_calls(JSON 串)。tool_calls 之前漏算 → 大 tool result 误判余量、超发。
-export function estMsgChars(m: ChatMsg): number {
+export function estMsgChars(m: ChatMsg, proto?: string): number {
   let content = '';
   let extra = 0;
   if (typeof m.content === 'string') content = m.content;
   else if (Array.isArray(m.content)) {
     // 多模态:image_url 必须计入估算,否则 fold 触发判断长期低估 → 截图堆积不折叠
     // (KinetVM 频道 32% input 的帮凶之一)。vision 图按 tile 计费、与 base64 长度无关,
-    // 不能按字符折算(会高估数百倍,把 trim 吓成全砍)—— 每张按固定 token 量折算成 chars
-    // (1600×900 PNG, detail auto,经验值 ~2K tokens;coef 0.75 → ~2700 chars)。
+    // 不能按 base64 字符折算(会高估数百倍,把 trim 吓成全砍)。
+    // OPT-5(对标 codex #69975):此前每张图一律按 2700 chars(≈2025 tokens)估 —— 小图高估(过早压缩)、
+    // 大截图低估。现从 dataURL 头部读宽高,按协议公式估算(OpenAI tile / Anthropic w*h/750)再折回 chars;
+    // 读不到尺寸时仍回退 2025 tokens,行为不劣化。
     for (const p of m.content) {
-      const tp = p as { text?: string; image_url?: { url?: string } };
+      const tp = p as { text?: string; image_url?: { url?: string; detail?: string } };
       if (tp.text) content += tp.text;
-      else if (tp.image_url?.url) extra += 2700;
+      else if (tp.image_url?.url) extra += imageCharsEstimate(tp.image_url.url, { detail: tp.image_url.detail, protocol: proto, coef: coefFor(proto) });
     }
   }
   const tc = Array.isArray(m.tool_calls) ? JSON.stringify(m.tool_calls).length : 0;
@@ -1271,7 +1274,7 @@ export function estMsgChars(m: ChatMsg): number {
 export function estTokenCount(msgs: ChatMsg[], proto?: string): number {
   if (!msgs.length) return 0;
   const c = coefFor(proto);
-  return msgs.reduce((s, m) => s + Math.floor(estMsgChars(m) * c) + 20, 0);
+  return msgs.reduce((s, m) => s + Math.floor(estMsgChars(m, proto) * c) + 20, 0);
 }
 
 // 导出当前系数(UI 可选显示"估算精度")。
@@ -1280,7 +1283,7 @@ export function getTokenCoef(proto?: string): number {
 }
 // 用这批 messages 的真实 prompt_tokens 校准 tokenCoef(滑动平均 0.5/0.5,抗单轮抖动)。
 export function calibrateTokens(realPromptTokens: number, msgs: ChatMsg[], proto?: string): void {
-  const chars = msgs.reduce((s, m) => s + estMsgChars(m), 0);
+  const chars = msgs.reduce((s, m) => s + estMsgChars(m, proto), 0);
   const k = proto ?? 'default';
   if (realPromptTokens > 0 && chars > 0) {
     tokenCoefByProto[k] = coefFor(k) * 0.5 + (realPromptTokens / chars) * 0.5;
@@ -1308,7 +1311,7 @@ export function trimHistoryToTokenBudget(msgs: ChatMsg[], budget: number, proto?
   let total = 0;
   const kept: ChatMsg[] = [];
   for (const m of [...rest].reverse()) {
-    const tokens = Math.floor(estMsgChars(m) * c) + 20; // +20 per-message overhead
+    const tokens = Math.floor(estMsgChars(m, proto) * c) + 20; // +20 per-message overhead
     if (total + tokens > budget && kept.length) break;
     total += tokens;
     kept.push(m);
@@ -1353,7 +1356,7 @@ function hardCapToBudget(msgs: ChatMsg[], budget: number, proto?: string): ChatM
   const kept: ChatMsg[] = [];
   let total = estTokenCount(base, proto);
   for (let k = rest.length - 1; k >= 0; k--) {
-    const t = Math.floor(estMsgChars(rest[k]) * coefFor(proto)) + 20;
+    const t = Math.floor(estMsgChars(rest[k], proto) * coefFor(proto)) + 20;
     if (total + t > budget) continue; // 装不下就跳过(不强制保首条)→ 收敛保证
     total += t;
     kept.unshift(rest[k]);
@@ -1391,7 +1394,7 @@ export function budgetCrossTurnHistory(
     !!m._memory || !!m._pinned ||
     (typeof m.content === 'string' && m.content.startsWith('[早期对话摘要]'));
   // tailBudget:给保留尾段的预算(占位本身 + 后续 user input/工具回合留余量,按 95% 计)。
-  const tok = view.map((m) => Math.floor(estMsgChars(m) * coefFor(proto)) + 20);
+  const tok = view.map((m) => Math.floor(estMsgChars(m, proto) * coefFor(proto)) + 20);
   const tailBudget = Math.floor(budget * 0.95);
   let acc = 0;
   let keepFrom = view.length; // [keepFrom, len) 保留;[0, keepFrom) 弃置→占位
@@ -1421,7 +1424,7 @@ export function budgetCrossTurnHistory(
   for (const m of droppedMsgs) {
     if (m.role === 'user' && !m._memory) userTurns++;
     if (m.role === 'tool') toolMsgs++;
-    chars += estMsgChars(m);
+    chars += estMsgChars(m, proto);
   }  const placeholder: ChatMsg = {
     role: 'user',
     _transient: true,
@@ -1580,7 +1583,7 @@ export function foldOldToolResults(
     (msgs[k].content as ContentPart[]).some((p) => p.type === 'image_url'));
   const imageExempt = new Set(imageMsgIdx.slice(-FOLD_KEEP_RECENT_IMAGES));
   const c = coefFor(proto);
-  const tokOf = (m: ChatMsg): number => Math.floor(estMsgChars(m) * c) + 20;
+  const tokOf = (m: ChatMsg): number => Math.floor(estMsgChars(m, proto) * c) + 20;
   // P1-5: 折叠摘要行的保留头按 token 计(150 token;默认系数 0.75 时 = 旧 200 字符,随校准伸缩)
   const foldHeadChars = Math.max(40, Math.floor(FOLD_HEAD_TOKENS / c));
   const foldImgHeadChars = Math.max(20, Math.floor(FOLD_IMAGE_HEAD_TOKENS / c));
@@ -1890,7 +1893,7 @@ export async function compactHistory(
   // 同时落一条 status 文本便于日志/界面立刻看到。
   const emitCompactFallback = (reason: string): void => {
     const c = coefFor(snap.apiProtocol);
-    const countTok = (arr: ChatMsg[]): number => arr.reduce((a, m) => a + Math.floor(estMsgChars(m) * c) + 20, 0);
+    const countTok = (arr: ChatMsg[]): number => arr.reduce((a, m) => a + Math.floor(estMsgChars(m, snap.apiProtocol) * c) + 20, 0);
     const beforeTokens = countTok(msgs);
     const afterTokens = countTok([...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail]);
     const r = reason.slice(0, 160) || '未知原因';
@@ -2009,7 +2012,7 @@ export async function compactHistory(
     const finalSummary = fileAppendix ? `${coreSummary}${fileAppendix}` : coreSummary;
     // 发压缩事件 → renderer 高亮提示「已自动压缩 headTokens → summaryTokens」。
     if (onEvent) {
-      const headTokens = head.reduce((s, m) => s + Math.floor(estMsgChars(m) * coefFor(snap.apiProtocol)) + 20, 0);
+      const headTokens = head.reduce((s, m) => s + Math.floor(estMsgChars(m, snap.apiProtocol) * coefFor(snap.apiProtocol)) + 20, 0);
       const summaryTokens = Math.floor(finalSummary.length * coefFor(snap.apiProtocol)) + 20;
       onEvent({ type: 'status', text: `已自动压缩 ${headTokens} → ${summaryTokens} tokens(早期对话结构化摘要${modelFallback ? ` · 摘要模型回退 ${primaryModel}→${usedSnap.model}` : ''})` });
       onEvent({ type: 'context', action: 'compacted', beforeTokens: headTokens, afterTokens: summaryTokens, model: usedSnap.model, modelFallback: modelFallback || undefined } as AgentEvent & { type: 'context' });
