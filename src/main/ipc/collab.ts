@@ -398,6 +398,13 @@ export function register(): void {
     return guardianStats();
   });
 
+  // 模型能力卡(P0-3):解析某模型(缺省 = 当前默认)的窗口/输出/价格/模态/推理档 + 目录表
+  ipcMain.handle('model-caps', (_e, model?: string) => {
+    const { resolveModelCaps, listModelCaps } = require('../model-caps') as typeof import('../model-caps');
+    const cur = (model && model.trim()) || getSettings().model;
+    return { current: resolveModelCaps(cur, getSettings()), catalog: listModelCaps() };
+  });
+
   // ask_user 决策卡回执:renderer 提交/取消后唤醒阻塞中的 agent(与 confirm-response 同构)
   ipcMain.on('ask-response', (_e, { id, answer }: { id: string; answer: string }) => {
     const resolve = deps.pendingAsks.get(id);

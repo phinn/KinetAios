@@ -32,6 +32,7 @@ import { INTENT_LEDGER_HINT } from './intent-ledger';
 import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { codemodeTool, codemodePromptSection } from './codemode';
 import { getSettings, snapshot } from './settings';
+import { resolveModelCaps } from './model-caps';
 import { withExecRoute, withPlanRoute } from './model-router';
 import { pullSteer, steerMessage } from './steer';
 import { mcp } from './mcp';
@@ -217,7 +218,9 @@ export class DirectV2Engine implements Engine {
    * / Single entry for engine policy resolution (was repeated inline 10+ times).
    */
   private policy(conv: Conversation): ReturnType<typeof resolveEnginePolicy> {
-    return resolveEnginePolicy('directV2', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget);
+    // P0-3:窗口/折叠线/主动压缩线按会话实际模型(exec 路由后)的能力目录推导
+    const model = withExecRoute(snapshot(conv.profileId), conv.model, conv.profileId).model;
+    return resolveEnginePolicy('directV2', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget, resolveModelCaps(model, getSettings()));
   }
 
   // ════════════════════════════════════════════════════════════════════

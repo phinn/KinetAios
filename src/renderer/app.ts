@@ -7204,6 +7204,9 @@ async function showSettings() {
         <div class="field-desc">${tr('settings.v2ModelWindow.desc')}</div>
         <div class="field"><label>${tr('settings.v2BudgetRatio')}</label><div class="row"><input id="s-v2-ratio" type="number" min="1" max="50" step="1" value="${Math.round((s.v2BudgetRatio ?? 0.08) * 100)}" style="max-width:80px" /><span style="color:var(--text-faint);font-size:11px;align-self:center">%</span></div></div>
         <div class="field-desc">${tr('settings.v2BudgetRatio.desc')}</div>
+        <div class="field"><label>${tr('settings.modelCaps')}</label></div>
+        <div class="field-desc">${tr('settings.modelCaps.desc')}</div>
+        <div class="field-desc" id="s-model-caps">${tr('common.loading')}</div>
       </div>
       </div><!-- /engine panel -->
 
@@ -8577,6 +8580,7 @@ async function showSettings() {
   renderPlugins();
   initSkillsTab();
   void refreshGuardianStatsBlock();
+  void refreshModelCapsCard(s.model);
 }
 
 // ── 技能(Skills)tab:列表 + 弹层查看/编辑源文件 ──
@@ -9025,6 +9029,24 @@ let confirmFocusRestore: (() => void) | null = null;
 // 现在只记住本会话(renderer 运行期 Set,重启清零):该会话后续 shell 命令自动放行,其他会话照常弹窗。
 const sessionApprovedConvs = new Set<string>();
 let confirmConvId: string | null = null;
+
+// 模型能力卡(P0-3):显示当前模型的窗口/最大输出/参考价/模态/推理档与来源(内置目录 / 用户覆盖 / 兜底)。
+async function refreshModelCapsCard(model?: string): Promise<void> {
+  const el = document.getElementById('s-model-caps');
+  if (!el) return;
+  try {
+    const r = await api.getModelCaps(model);
+    const c = r.current;
+    const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}K`);
+    el.textContent = `${c.resolvedFrom || c.id}: ` + tr('modelCaps.summary', {
+      window: fmt(c.contextWindow), maxOut: fmt(c.maxOutput), priceIn: c.priceIn, priceOut: c.priceOut,
+      vision: c.supportsVision ? tr('modelCaps.yes') : tr('modelCaps.no'),
+      reasoning: c.reasoning ? tr('modelCaps.yes') : tr('modelCaps.no'),
+      source: tr(`modelCaps.source.${c.source}`),
+    });
+    el.style.whiteSpace = 'pre-line';
+  } catch { el.textContent = ''; }
+}
 
 // Guardian 审查统计区块(设置页):已记录 / 已对照 / 一致率 + 最近 4 条抽检。
 async function refreshGuardianStatsBlock(): Promise<void> {

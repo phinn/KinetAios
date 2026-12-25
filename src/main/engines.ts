@@ -22,6 +22,7 @@ import { VISUAL_VERIFY_HINT } from './visual-verify';
 import { INTENT_LEDGER_HINT } from './intent-ledger';
 import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { getSettings, snapshot } from './settings';
+import { resolveModelCaps } from './model-caps';
 import { t } from '../shared/i18n';
 import { mcp } from './mcp';
 import { getBrand } from './brand';
@@ -633,7 +634,8 @@ function skillCatalogSection(): string {
     const userInput = [prompt, failureNote || null, refSection || null, crossCtx || null].filter(Boolean).join('\n\n');
     // 从策略包取 trim/interStepCompact/truncate 阈值,统一收口到 ENGINE_POLICIES。
     // v1 direct 默认轻量;hifi 模式 resolveEnginePolicy 已自动翻倍。
-    const policy = resolveEnginePolicy('direct', conv.contextMode, undefined, undefined, getSettings().hifiContextBudget);
+    // P0-3:窗口/折叠线/主动压缩线按当前模型能力目录推导(未命中目录 → 内置表/设置兜底)
+    const policy = resolveEnginePolicy('direct', conv.contextMode, undefined, undefined, getSettings().hifiContextBudget, resolveModelCaps(snap.model, getSettings()));
     const updated = await runAgentLoop({
       provider,
       tools,

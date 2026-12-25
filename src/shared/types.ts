@@ -2,6 +2,7 @@
 // Type-only and pure-function — no Node- or DOM-only APIs in here.
 import type { Lang } from './i18n';
 import type { ProviderKind } from './providerEndpoints';
+import { deriveBudgetFromCaps, type ModelCaps } from './model-caps';
 
 // 版本更新检查结构(main/updater.ts 产出,KinetAPI 引用)
 import type { UpdateInfo } from './version';
@@ -88,6 +89,16 @@ export interface GuardianReviewInfo {
   human: string;
   /** 1 = 一致, 0 = 不一致, null = 不计入对照(abstain / 超时 / 无结论) */
   agrees: number | null;
+}
+// 模型能力卡(P0-3):目录解析结果 + 目录表(设置页展示用)
+export interface ModelCapsView extends ModelCaps {
+  matched: boolean;
+  source: 'builtin' | 'user' | 'fallback';
+  resolvedFrom?: string;
+}
+export interface ModelCapsResponse {
+  current: ModelCapsView;
+  catalog: ModelCaps[];
 }
 export interface GuardianStatsInfo {
   total: number;
@@ -200,6 +211,11 @@ export type EngineContextPolicy = {
    * 滞后折叠把「每步一次失效」摊成「每 N 步一次」。缺省 0 = 旧行为(逐条推进)。
    */
   foldTargetTokens?: number;
+  /**
+   * 主动结构化压缩的触发线(估算 token)。P0-3 起由模型能力目录的有效窗口推导(resolveEnginePolicy 填),
+   * 缺省 = FOLD_TRIGGER_TOKENS * 2(=160K,旧行为)。
+   */
+  proactiveCompactTrigger?: number;
 };
 
 // 插件引擎无静态策略(不进 Direct 家族 history 管理),回落 direct 兜底。
@@ -319,12 +335,45 @@ export function resolveEnginePolicy(
   v2ModelWindow?: number,
   v2BudgetRatio?: number,
   hifiBudget?: number,
+  caps?: ModelCaps,
 ): EngineContextPolicy {
   // 插件引擎:没有静态策略条目 → 回落 direct 兜底(与 store 读档降级一致)。
   // Plugin engines have no static entry → Direct fallback (same as store load degradation).
   const base = ENGINE_POLICIES[engine as BuiltinEngineKind] || ENGINE_POLICIES.direct;
   const hifiFloor = hifiBudget && hifiBudget > 0 ? hifiBudget : 0;
 
+  // ── P0-3:有模型能力目录时,窗口/折叠线/主动压缩线/步间预算全部由有效窗口推导 ──
+  // 1M 窗口的推导结果与历史默认值一致(80K/40K/160K/30K/15K);128K 窗口收紧到 24K/12K/48K/12K/10K。
+  if (caps && caps.contextWindow > 0) {
+    const hifi = mode === 'hifi';
+    const d = deriveBudgetFromCaps(caps, { hifi, ratio: v2BudgetRatio && v2BudgetRatio > 0.02 && v2BudgetRatio <= 0.25 ? v2BudgetRatio : undefined });
+    if (engine === 'directV2' || engine === 'directV3') {
+      const ratio = v2BudgetRatio ?? V2_DEFAULT_BUDGET_RATIO;
+      const { trim, compact, truncate } = v2BudgetFromWindow(caps.contextWindow, ratio);
+      const hifiMul = hifi ? 2 : 1;
+      return {
+        ...base,
+        trimBudget: Math.max(trim * hifiMul, hifiFloor),
+        interStepCompactBudget: Math.max(compact * hifiMul, hifiFloor),
+        truncateThreshold: truncate * hifiMul,
+        foldTriggerTokens: d.foldTriggerTokens,
+        foldTargetTokens: d.foldTargetTokens,
+        proactiveCompactTrigger: d.proactiveCompactTrigger,
+      };
+    }
+    return {
+      ...base,
+      trimBudget: Math.max(d.trimBudget, hifiFloor),
+      // 步间压缩预算:原本不用的引擎(claudeCode/codex/directV5 为 0)保持 0
+      interStepCompactBudget: base.interStepCompactBudget > 0 ? d.interStepCompactBudget : 0,
+      truncateThreshold: base.truncateThreshold * (hifi ? 2 : 1),
+      foldTriggerTokens: d.foldTriggerTokens,
+      foldTargetTokens: d.foldTargetTokens,
+      proactiveCompactTrigger: d.proactiveCompactTrigger,
+    };
+  }
+
+  // 以下为无目录时的旧行为(向后兼容:调用方不传 caps / 目录未就绪)
   // directV2/directV3:动态预算
   if ((engine === 'directV2' || engine === 'directV3') && v2ModelWindow) {
     const ratio = v2BudgetRatio ?? V2_DEFAULT_BUDGET_RATIO;
@@ -1515,6 +1564,8 @@ export interface KinetAPI {
   onGuardianNotice(cb: (n: GuardianNotice) => void): void;
   /** Guardian 审查统计(设置页 Guardian 区块)。 */
   getGuardianStats(): Promise<GuardianStatsInfo>;
+  /** 模型能力卡(P0-3):不传 model = 当前全局默认模型;返回解析结果与目录表。 */
+  getModelCaps(model?: string): Promise<ModelCapsResponse>;
   // ask_user 决策卡:agent 需要用户拍板时 main 推卡片,renderer 回选中项
   onAskRequest(cb: (req: { id: string; question: string; options: { label: string; description?: string }[]; multiSelect: boolean }) => void): void;
   askResponse(id: string, answer: string): void;

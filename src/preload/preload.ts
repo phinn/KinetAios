@@ -279,6 +279,7 @@ const api: KinetAPI = {
     ipcRenderer.on('guardian-auto', (_e: IpcRendererEvent, n) => cb(n));
   },
   getGuardianStats: () => ipcRenderer.invoke('guardian-stats'),
+  getModelCaps: (model?: string) => ipcRenderer.invoke('model-caps', model),
   onAskRequest: (cb) => {
     ipcRenderer.removeAllListeners('ask-request');
     ipcRenderer.on('ask-request', (_e: IpcRendererEvent, req) => cb(req));

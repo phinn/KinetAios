@@ -20,6 +20,7 @@ import { resolveEnginePolicy } from '../../shared/types';
 import { currentProvider, priceUSD, type Provider } from '../glm';
 import { allTools, readOnlyTools, type ToolCtx } from '../tools';
 import { getSettings, snapshot } from '../settings';
+import { resolveModelCaps } from '../model-caps';
 import { withExecRoute } from '../model-router';
 import * as store from '../store';
 import { mcp } from '../mcp';
@@ -241,7 +242,7 @@ export class DirectV3Engine implements Engine {
     };
 
     // ── 上下文策略 ──
-    const policy = resolveEnginePolicy('directV3', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget);
+    const policy = resolveEnginePolicy('directV3', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget, resolveModelCaps(snap.model, getSettings()));
 
     // ── 工具集 ──
     const tools = [...allTools(), ...(await mcp.directTools(2000))];

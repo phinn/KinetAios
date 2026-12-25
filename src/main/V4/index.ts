@@ -13,6 +13,7 @@ import { resolveEnginePolicy } from '../../shared/types';
 import { currentProvider, type Provider } from '../glm';
 import { allTools, readOnlyTools, type ToolCtx } from '../tools';
 import { getSettings, snapshot } from '../settings';
+import { resolveModelCaps } from '../model-caps';
 import { withExecRoute } from '../model-router';
 import * as store from '../store';
 import { mcp } from '../mcp';
@@ -146,7 +147,7 @@ export class DirectV4Engine implements Engine {
     };
 
     // ── 上下文策略(V4 独立策略包,起步值与 V3 相同)──
-    const policy = resolveEnginePolicy('directV4', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget);
+    const policy = resolveEnginePolicy('directV4', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget, resolveModelCaps(snap.model, getSettings()));
 
     const tools = [...allTools(), ...(await mcp.directTools(2000))];
 

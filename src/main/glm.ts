@@ -3,6 +3,7 @@
 import type { ChatMsg, ConfigSnapshot, EmbedSnapshot } from '../shared/types';
 import { getSettings, snapshot } from './settings';
 import { withTrace } from './trace';
+import { resolveModelCaps } from './model-caps';
 import { app } from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -353,21 +354,46 @@ export async function embed(texts: string[], snap: ConfigSnapshot, signal?: Abor
 // 缓存计价(2026-10):tokensIn 拆出 cacheRead(~10% 价)/ cacheCreation(~125% 价)后,
 // 剩余新鲜 input 按全价计 —— 修正此前 cache_read 全按 input 价导致成本系统性高估。
 // 缺省(旧调用方/无缓存)行为与旧版完全一致。
-export function priceUSD(model: string, tokensIn: number, tokensOut: number, cacheRead = 0, cacheCreation = 0): number {
+// P0-3 起价格优先查模型能力目录(按模型走,不再全按 GLM 价):
+//   - 用户在设置里显式改过全局单价(≠ 默认 0.07/0.21)→ 仍以用户设置为准(兼容旧的自定价用法);
+//   - 否则命中目录(内置表 / userData/model-caps.json)→ 用目录价;
+//   - 未命中目录 → 旧逻辑(glm* 0.07/0.21,其它 0.07/0.21 若设置了价,否则 3.0/15.0)。
+const DEFAULT_PRICE_IN = 0.07;
+const DEFAULT_PRICE_OUT = 0.21;
+
+export function pricePerMTok(model: string): { inPerM: number; outPerM: number; source: 'settings' | 'catalog' | 'default' } {
   const s = getSettings();
-  const m = model.toLowerCase();
+  const m = String(model ?? '').toLowerCase();
   const isGLM = m.startsWith('glm');
-  const defIn = isGLM ? 0.00000007 : 0.000003; // per-token (= per-1M / 1e6)
-  const defOut = isGLM ? 0.00000021 : 0.000015;
-  const inRate = s.priceInPerMTok > 0 ? s.priceInPerMTok / 1_000_000 : defIn;
-  const outRate = s.priceOutPerMTok > 0 ? s.priceOutPerMTok / 1_000_000 : defOut;
+  const explicit = Math.abs((s.priceInPerMTok ?? DEFAULT_PRICE_IN) - DEFAULT_PRICE_IN) > 1e-9 || Math.abs((s.priceOutPerMTok ?? DEFAULT_PRICE_OUT) - DEFAULT_PRICE_OUT) > 1e-9;
+  if (!explicit) {
+    try {
+      const caps = resolveModelCaps(model, s);
+      if (caps.matched) return { inPerM: caps.priceIn, outPerM: caps.priceOut, source: 'catalog' };
+    } catch { /* 目录不可用 → 走旧逻辑 */ }
+    const defIn = isGLM ? DEFAULT_PRICE_IN : s.priceInPerMTok > 0 ? s.priceInPerMTok : 3.0;
+    const defOut = isGLM ? DEFAULT_PRICE_OUT : s.priceOutPerMTok > 0 ? s.priceOutPerMTok : 15.0;
+    return { inPerM: defIn, outPerM: defOut, source: 'default' };
+  }
+  const inPerM = s.priceInPerMTok > 0 ? s.priceInPerMTok : isGLM ? DEFAULT_PRICE_IN : 3.0;
+  const outPerM = s.priceOutPerMTok > 0 ? s.priceOutPerMTok : isGLM ? DEFAULT_PRICE_OUT : 15.0;
+  return { inPerM, outPerM, source: 'settings' };
+}
+
+export function priceUSD(model: string, tokensIn: number, tokensOut: number, cacheRead = 0, cacheCreation = 0): number {
+  const { inPerM, outPerM } = pricePerMTok(model);
+  const inRate = inPerM / 1_000_000;
+  const outRate = outPerM / 1_000_000;
   const fresh = Math.max(tokensIn - cacheRead - cacheCreation, 0); // 新鲜 input(全价)
   return fresh * inRate + cacheRead * inRate * 0.1 + cacheCreation * inRate * 1.25 + tokensOut * outRate;
 }
 
-// Output cap by model family. GLM-4.6 supports 16K; most OpenAI-compatible endpoints
-// (DeepSeek / Qwen-max 8192) 400 on larger. Unknown → 8192 (safe default). GLM keeps 16K.
-function maxTokensFor(model: string): number {
+// Output cap by model family(P0-3:读模型能力目录 maxOutput;未命中目录 → GLM 16K / 其它 8K 兜底)。
+export function maxTokensFor(model: string): number {
+  try {
+    const caps = resolveModelCaps(model);
+    if (caps.matched && caps.maxOutput > 0) return caps.maxOutput;
+  } catch { /* 目录不可用 → 下面兜底 */ }
   return model.toLowerCase().startsWith('glm') ? 16384 : 8192;
 }
 

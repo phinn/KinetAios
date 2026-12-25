@@ -509,7 +509,8 @@ export async function runAgentLoop(opts: RunOpts): Promise<ChatMsg[]> {
       // / Proactive compaction: before microcompact, if estimated context exceeds the
       // proactive trigger, run structured compaction instead of waiting for API 400.
       if (ctx.convId && !signal.aborted) {
-        const PROACTIVE_COMPACT_TRIGGER = FOLD_TRIGGER_TOKENS * 2;
+        // P0-3:主动压缩线由模型能力目录的有效窗口推导(policy.proactiveCompactTrigger);缺省 160K(旧行为)
+        const PROACTIVE_COMPACT_TRIGGER = opts.policy?.proactiveCompactTrigger && opts.policy.proactiveCompactTrigger > 0 ? opts.policy.proactiveCompactTrigger : FOLD_TRIGGER_TOKENS * 2;
         const estNow = estTokenCount(messages, snapshot.apiProtocol);
         if (estNow > PROACTIVE_COMPACT_TRIGGER) {
           const beforeTokens = estNow;
