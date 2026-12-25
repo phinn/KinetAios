@@ -44,7 +44,7 @@ import { reviewGuardian, shouldAutoApprove, agreeOf } from './guardian';
 import { recordApprovalWait } from './approval-timing';
 import { flushSpooledOtlp } from './otlp';
 import { classifyShellCommand, decideTrust, decideApproval, findToolStat, type ActionProfile } from './trust-dial';
-import { requiresForcedConfirm, revertFullAccess, setFullAccessExpireHandler, setPrivilegeFallbackConfirm } from './full-access-guard';
+import { requiresForcedConfirm, revertFullAccess, reconcileFullAccessOnBoot, setFullAccessExpireHandler, setPrivilegeFallbackConfirm } from './full-access-guard';
 import { prefixMatches, checkApprovedPrefix, addApprovedPrefix } from './agent-policy';
 import { recordGuardianReview } from './store';
 import { setPrivacyConfirm } from './privacy-gate';
@@ -1765,6 +1765,15 @@ if (!gotLock) {
       saveSettings(r.settings);
       safeSend(dashboardWin, 'full-access-expired', { settings: r.settings, scopes: r.scopes });
     });
+    // OPT-3: 启动校验 —— 上次进程的完全访问授权是否还有效:过期/缺失 → 自动回落并落盘(修「重启即永久全放行」);
+    // 仍有效 → 恢复倒计时与到期定时器;启动即回落的情况稍后通知渲染层同步控件。
+    {
+      const boot = reconcileFullAccessOnBoot(getSettings());
+      if (boot.changed) saveSettings(boot.settings);
+      if (boot.expired && boot.scopes.length) {
+        setTimeout(() => { try { safeSend(dashboardWin, 'full-access-expired', { settings: boot.settings, scopes: boot.scopes }); } catch { /* 窗口未就绪忽略 */ } }, 1500);
+      }
+    }
     // P1-1:启动时续传上次失败落盘的 OTLP spool(仅开启导出时)
     if (getSettings().otlp?.enabled) { void flushSpooledOtlp().catch(() => {}); }
     // 从 settings 加载 MCP 配置:禁用列表 → 自有 server → 外部扫描开关,再连所有 server。

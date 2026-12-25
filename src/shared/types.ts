@@ -493,6 +493,12 @@ export type AppSettings = {
   reasoning: ReasoningEffort;
   approval: ApprovalPolicy;
   sandbox: SandboxMode;
+  /**
+   * OPT-3: 完全访问授权存证(由主进程 full-access-guard 独占维护,随设置落盘)。
+   * 作用:进程重启后校验授权是否仍在有效期内 —— 过期/缺失则自动回落安全档位,
+   * 仍有效则恢复倒计时与到期回落定时器。缺省/null = 无授权。
+   */
+  fullAccessGrant?: { until: number; prevApproval: ApprovalPolicy; prevSandbox: SandboxMode } | null;
   planMode: boolean;
   /** Guardian 审查模式(2026-12):off 关闭 / shadow 影子只记录 / semiAuto 低风险高置信自动放行一次。默认 shadow。 */
   guardianMode?: GuardianMode;

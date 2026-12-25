@@ -28,6 +28,17 @@ export interface FullAccessState {
   prevSandbox: AppSettings['sandbox'];
 }
 
+/** OPT-3: 随 AppSettings 落盘的授权存证(重启后据此校验/续期/回落) */
+export interface FullAccessGrant {
+  until: number;
+  prevApproval: AppSettings['approval'];
+  prevSandbox: AppSettings['sandbox'];
+}
+
+function grantOf(s: FullAccessState | null): FullAccessGrant | null {
+  return s ? { until: s.until, prevApproval: s.prevApproval, prevSandbox: s.prevSandbox } : null;
+}
+
 let state: FullAccessState | null = null;
 let timer: NodeJS.Timeout | null = null;
 let nowFn: () => number = () => Date.now();
@@ -114,7 +125,9 @@ export async function guardSettingsSave(
   if (!scopes.length) {
     // 没有新开关危险档位:若当前已全部退出危险档位 → 撤销旧的到期回落
     if (next.approval !== 'never' && next.sandbox !== 'fullAccess') clearFullAccessExpiry(deps);
-    return { settings: next, granted: [], blocked: [] };
+    // OPT-3: 渲染层表单不带 fullAccessGrant —— 由守卫重新写回(活跃授权续期存证;无授权则清空)
+    const settingsKeep: AppSettings = { ...next, fullAccessGrant: grantOf(state) };
+    return { settings: settingsKeep, granted: [], blocked: [] };
   }
   const ok = await deps.confirm(privilegeReason(scopes), scopes);
   const settings: AppSettings = { ...next };
@@ -125,6 +138,8 @@ export async function guardSettingsSave(
       if (sc === 'approval') settings.approval = prev.approval === 'never' ? 'onRequest' : prev.approval;
       if (sc === 'sandbox') settings.sandbox = prev.sandbox === 'fullAccess' ? 'workspaceWrite' : prev.sandbox;
     }
+    // 被拒但仍可能已有别的活跃授权(例如之前已批 approval=never,这次只拒了 sandbox)→ 保留原存证
+    settings.fullAccessGrant = grantOf(state);
     return { settings, granted: [], blocked };
   }
   const now = (deps.now ?? nowFn)();
@@ -146,6 +161,8 @@ export async function guardSettingsSave(
     try { h?.(); } catch { /* 回落失败不影响进程 */ }
   }, ttl);
   (timer as unknown as { unref?: () => void }).unref?.();
+  // OPT-3: 授权存证随设置落盘(重启后仍能校验到期时间与回落档位)
+  settings.fullAccessGrant = grantOf(state);
   return { settings, granted: scopes, blocked: [], until: state.until };
 }
 
@@ -157,10 +174,13 @@ export function clearFullAccessExpiry(deps?: { clearTimer?: (t: NodeJS.Timeout) 
   state = null;
 }
 
-/** 到期回落:把仍在危险档位的字段改回开启前的安全值。 */
+/** 到期回落:把仍在危险档位的字段改回开启前的安全值(无内存态时回退到落盘存证里的开启前档位)。 */
 export function revertFullAccess(settings: AppSettings): { settings: AppSettings; changed: boolean; scopes: FullAccessScope[] } {
-  const prevApproval = state?.prevApproval ?? 'onRequest';
-  const prevSandbox = state?.prevSandbox ?? 'workspaceWrite';
+  const g = settings.fullAccessGrant ?? null;
+  const storedPrevApproval = g?.prevApproval ?? null;
+  const storedPrevSandbox = g?.prevSandbox ?? null;
+  const prevApproval = state?.prevApproval ?? (storedPrevApproval && storedPrevApproval !== 'never' ? storedPrevApproval : 'onRequest');
+  const prevSandbox = state?.prevSandbox ?? (storedPrevSandbox && storedPrevSandbox !== 'fullAccess' ? storedPrevSandbox : 'workspaceWrite');
   const next: AppSettings = { ...settings };
   const scopes: FullAccessScope[] = [];
   if (next.approval === 'never') {
@@ -171,8 +191,79 @@ export function revertFullAccess(settings: AppSettings): { settings: AppSettings
     next.sandbox = prevSandbox === 'fullAccess' ? 'workspaceWrite' : prevSandbox;
     scopes.push('sandbox');
   }
+  if (timer) {
+    try { clearTimeout(timer); } catch { /* 测试桩 timer 无妨 */ }
+    timer = null;
+  }
   state = null;
-  return { settings: next, changed: scopes.length > 0, scopes };
+  next.fullAccessGrant = null;
+  return { settings: next, changed: scopes.length > 0 || g !== null, scopes };
+}
+
+export interface BootReconcileResult {
+  settings: AppSettings;
+  changed: boolean;
+  scopes: FullAccessScope[];
+  /** 启动时发现授权缺失/已过期 → 已回落 */
+  expired: boolean;
+  /** 启动时授权仍在有效期内 → 已恢复内存态与到期定时器 */
+  resumed: boolean;
+  until?: number;
+}
+
+/**
+ * OPT-3: 进程启动时的授权校验。修「重启即洗白」:此前 until 只在内存,重启后
+ * approval='never' 仍留在磁盘设置里,却没有定时器/校验 → 永久全放行。
+ * 规则:
+ *  - 设置里没有危险档位 → 清掉遗留存证;
+ *  - 有危险档位但无存证 / 存证已过期 → 回落到存证里的开启前档位(缺省 onRequest / workspaceWrite);
+ *  - 存证仍有效 → 恢复内存态并按剩余时间续上到期定时器(上限一个完整 TTL,防时钟回拨)。
+ */
+export function reconcileFullAccessOnBoot(
+  settings: AppSettings,
+  opts: { now?: () => number; setTimer?: (fn: () => void, ms: number) => NodeJS.Timeout; clearTimer?: (t: NodeJS.Timeout) => void } = {},
+): BootReconcileResult {
+  const now = (opts.now ?? nowFn)();
+  const dangerous: FullAccessScope[] = [];
+  if (settings.approval === 'never') dangerous.push('approval');
+  if (settings.sandbox === 'fullAccess') dangerous.push('sandbox');
+  const next: AppSettings = { ...settings };
+  if (!dangerous.length) {
+    const had = settings.fullAccessGrant != null;
+    if (had) next.fullAccessGrant = null;
+    return { settings: next, changed: had, scopes: [], expired: false, resumed: false };
+  }
+  const g = settings.fullAccessGrant ?? null;
+  const ttl = fullAccessTtlMs();
+  if (!g || !Number.isFinite(g.until) || g.until <= now) {
+    const prevApproval = g?.prevApproval && g.prevApproval !== 'never' ? g.prevApproval : 'onRequest';
+    const prevSandbox = g?.prevSandbox && g.prevSandbox !== 'fullAccess' ? g.prevSandbox : 'workspaceWrite';
+    const scopes: FullAccessScope[] = [];
+    if (next.approval === 'never') { next.approval = prevApproval; scopes.push('approval'); }
+    if (next.sandbox === 'fullAccess') { next.sandbox = prevSandbox; scopes.push('sandbox'); }
+    next.fullAccessGrant = null;
+    return { settings: next, changed: true, scopes, expired: true, resumed: false };
+  }
+  const until = Math.min(g.until, now + ttl);
+  state = {
+    until,
+    scope: dangerous,
+    prevApproval: g.prevApproval === 'never' ? 'onRequest' : g.prevApproval,
+    prevSandbox: g.prevSandbox === 'fullAccess' ? 'workspaceWrite' : g.prevSandbox,
+  };
+  if (timer) {
+    (opts.clearTimer ?? clearTimeout)(timer);
+    timer = null;
+  }
+  const schedule = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  timer = schedule(() => {
+    timer = null;
+    const h = expireHandler;
+    try { h?.(); } catch { /* 回落失败不影响进程 */ }
+  }, Math.max(1, until - now));
+  (timer as unknown as { unref?: () => void }).unref?.();
+  next.fullAccessGrant = grantOf(state);
+  return { settings: next, changed: until !== g.until, scopes: dangerous, expired: false, resumed: true, until };
 }
 
 /**
