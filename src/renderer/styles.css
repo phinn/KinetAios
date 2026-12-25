@@ -7435,3 +7435,10 @@ html.anim-paused #sidebar {
 .title-suggest:hover { background: var(--accent); color: #fff; }
 .title-suggest-x { margin-left: 4px; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text-faint); cursor: pointer; vertical-align: middle; }
 .title-suggest-x:hover { color: var(--text); border-color: var(--text-dim); }
+
+/* P2-1: 上下文压缩失败常驻提示 */
+.compact-warn { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid #d9994f66; background: #d9994f14; color: var(--text); font-size: 12px; }
+.compact-warn[hidden] { display: none; }
+.compact-warn .cw-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compact-warn .cw-x { flex: none; font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--text-faint); cursor: pointer; }
+.compact-warn .cw-x:hover { color: var(--text); border-color: var(--text-dim); }

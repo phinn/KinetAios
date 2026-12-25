@@ -3128,6 +3128,7 @@ let headLastConvId: string | null | undefined; // undefined = 初始,首次 rend
 
 function renderHead(conv: Conversation | undefined) {
   renderQueue(); // 队列 chip 行跟随所选会话(签名缓存,高频调用零重建)
+  renderCompactWarn(conv); // P2-1: 压缩失败常驻提示
   const dot = document.getElementById('head-dot')!;
   const title = document.getElementById('head-title')!;
   const cwd = document.getElementById('cwd-input') as HTMLInputElement;
@@ -5778,6 +5779,31 @@ async function steerNow(convId: string, text: string, imgs?: { name: string; dat
 }
 
 /** 队列 chip 行:挂在 composer 上方;内容签名缓存,renderHead 高频调用时零重建 */
+// P2-1: 上下文压缩失败常驻提示(读 conv.compactWarning,由 context 事件 fallback:true 写入)。
+// 关闭只在本端记住(同一 convId+at 不再显示),主进程字段留到下次成功压缩自动清除。
+const dismissedCompactWarn = new Set<string>();
+let compactWarnSig = '';
+function renderCompactWarn(conv: Conversation | undefined): void {
+  const el = document.getElementById('compact-warn');
+  if (!el) return;
+  const w = conv?.compactWarning;
+  const sig = conv?.id && w ? `${conv.id}|${w.at}` : '';
+  if (sig === compactWarnSig) return;
+  compactWarnSig = sig;
+  if (!conv || !w || dismissedCompactWarn.has(sig)) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = '';
+  const txt = document.createElement('span');
+  txt.className = 'cw-text';
+  txt.textContent = '⚠️ ' + tr('compact.warn', { reason: w.reason });
+  const x = document.createElement('button');
+  x.className = 'cw-x ghost';
+  x.textContent = '✕';
+  x.title = tr('compact.warnDismiss');
+  x.onclick = () => { dismissedCompactWarn.add(sig); compactWarnSig = ''; renderCompactWarn(conv); };
+  el.append(txt, x);
+}
+
 function renderQueue(): void {
   const row = document.getElementById('queue-row');
   if (!row) return;

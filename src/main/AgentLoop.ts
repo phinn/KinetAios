@@ -1,12 +1,13 @@
 // ReAct loop: model ↔ tools until the model answers without a tool_call, or max turns hit.
 // Verbatim port of Swift AgentLoop.run. DirectEngine's trim-history logic lives here too.
-import type { AgentEvent, ChatMsg, ConfigSnapshot, ContentPart, EngineContextPolicy, TrajRecord } from '../shared/types';
+import type { AgentEvent, AppSettings, ChatMsg, ConfigSnapshot, ContentPart, EngineContextPolicy, TrajRecord } from '../shared/types';
 import { priceUSD, isQuotaExhausted, type Completion, type Provider, type ToolDef } from './glm';
 import { toolDef, guardToolArgs, normalizeAliasArgs, type Tool, type ToolCtx } from './tools';
 import { toolTelemetryOf } from './tool-telemetry';
 import { resolveModelRoute } from './model-router';
 import { t } from '../shared/i18n';
-import { getSettings } from './settings';
+import { getSettings, snapshot as settingsSnapshot } from './settings';
+import { contextWindowFor } from './model-caps';
 import { pullSteer, steerMessage } from './steer';
 import { runPreToolUseHooks, runPostToolUseHooks } from './hooks';
 // shell 命令的只读判定(与 main.ts 的 confirm 白名单同源)—— 用来识别「探查」调用
@@ -1785,6 +1786,71 @@ async function consolidateSummaries(
 
 // P1-5: 压缩摘要的 transcript 输入预算(token;旧版 24K 字符 ≈ 18K token @0.75)
 export const MAX_TRANSCRIPT_TOKENS = 18_000;
+// P2-1: transcript 上限按「摘要模型有效窗口 × 0.5」推导,再受 MAX_TRANSCRIPT_TOKENS 封顶
+// (小窗口摘要模型自动收紧,避免摘要请求本身超窗;大窗口不因此无限放大成本)。
+export const TRANSCRIPT_WINDOW_RATIO = 0.5;
+
+export function transcriptTokenCapForWindow(windowTokens: number, ceiling = MAX_TRANSCRIPT_TOKENS): number {
+  const win = Math.max(8_000, Number(windowTokens) || 128_000);
+  const byWindow = Math.floor(win * TRANSCRIPT_WINDOW_RATIO);
+  return Math.max(2_000, Math.min(ceiling, byWindow));
+}
+
+export function transcriptTokenCap(model: string, ceiling = MAX_TRANSCRIPT_TOKENS): number {
+  let win = 0;
+  try { win = contextWindowFor(model); } catch { win = 0; }
+  return transcriptTokenCapForWindow(win || 128_000, ceiling);
+}
+
+// P2-1: 摘要模型回退链。顺序 summarize → exec → 默认(会话模型),按 model+baseURL 去重。
+// 摘要路由指定的模型挂了(限流/无权限/模型名写错)以前直接吞掉摘要,现在逐级回退一次。
+export interface SummaryModelCandidate {
+  snap: ConfigSnapshot;
+  capability: 'summarize' | 'exec' | 'default';
+}
+
+function routeSnapshotFor(base: ConfigSnapshot, cap: 'summarize' | 'exec', settings: AppSettings): ConfigSnapshot {
+  const route = resolveModelRoute({ capability: cap, settings, convModel: base.model, baseModel: base.model });
+  if (!route.model) return base;
+  let out = base;
+  // 跨 provider:目标 profile 与会话不同 → 整体换快照(baseURL/协议/密钥跟着换),与 model-router.applyRoute 同口径。
+  if (route.profileId) {
+    try {
+      const routed = settingsSnapshot(route.profileId);
+      if (routed?.model) out = routed;
+    } catch { /* profile 解析失败 → 保留原快照 */ }
+  }
+  return out.model === route.model ? out : { ...out, model: route.model };
+}
+
+export function summaryModelChain(
+  snap: ConfigSnapshot,
+  opts?: { settings?: AppSettings; profileSnapshot?: (id: string) => ConfigSnapshot | null },
+): SummaryModelCandidate[] {
+  const settings = opts?.settings ?? getSettings();
+  const resolveSnap = (cap: 'summarize' | 'exec'): ConfigSnapshot => {
+    if (!opts?.profileSnapshot) return routeSnapshotFor(snap, cap, settings);
+    const route = resolveModelRoute({ capability: cap, settings, convModel: snap.model, baseModel: snap.model });
+    if (!route.model) return snap;
+    let out = snap;
+    if (route.profileId) {
+      try { const routed = opts.profileSnapshot(route.profileId); if (routed?.model) out = routed; } catch { /* ignore */ }
+    }
+    return out.model === route.model ? out : { ...out, model: route.model };
+  };
+  const chain: SummaryModelCandidate[] = [];
+  const seen = new Set<string>();
+  const add = (s: ConfigSnapshot, capability: SummaryModelCandidate['capability']): void => {
+    const key = `${s.model}@${s.baseURL ?? ''}`;
+    if (!s.model || seen.has(key)) return;
+    seen.add(key);
+    chain.push({ snap: s, capability });
+  };
+  add(resolveSnap('summarize'), 'summarize');
+  add(resolveSnap('exec'), 'exec');
+  add(snap, 'default');
+  return chain;
+}
 
 export async function compactHistory(
   msgs: ChatMsg[],
@@ -1808,6 +1874,18 @@ export async function compactHistory(
   }
   const head = rest.slice(0, rest.length - tail.length);
   if (!head.length) return [...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail];
+  // P2-1: 压缩失败可见化 —— 以前 catch 静默吞掉(用户不知道摘要没做,模型直接丢早期上下文)。
+  // 发出带 fallback:true + reason 的 context 事件(→ applyEvent 写常驻 compactWarning + statusNote),
+  // 同时落一条 status 文本便于日志/界面立刻看到。
+  const emitCompactFallback = (reason: string): void => {
+    const c = coefFor(snap.apiProtocol);
+    const countTok = (arr: ChatMsg[]): number => arr.reduce((a, m) => a + Math.floor(estMsgChars(m) * c) + 20, 0);
+    const beforeTokens = countTok(msgs);
+    const afterTokens = countTok([...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail]);
+    const r = reason.slice(0, 160) || '未知原因';
+    onEvent?.({ type: 'status', text: `⚠️ 上下文压缩失败(${r}),已跳过摘要仅保留最近消息 ${beforeTokens} → ${afterTokens} tokens` });
+    onEvent?.({ type: 'context', action: 'compacted', beforeTokens, afterTokens, fallback: true, reason: r } as AgentEvent & { type: 'context' });
+  };
   // 文件追踪:从被丢弃的 head 消息中程序化提取文件操作,merge 到 conv_facts 的 file_registry。
   // 这比让 LLM 从 transcript 里"猜"文件路径精确得多,且跨多轮 compaction 累积不丢。
   let fileAppendix = '';
@@ -1863,33 +1941,49 @@ export async function compactHistory(
     const transcript = head
       .map((m) => `[${m.role === 'tool' ? '工具结果' : m.role}] ${summarizeSafeText(m)}`)
       .join('\n');
-    // 截断到 18K token(P1-5: 由字符改 token 计;默认系数 0.75 时 ≈ 24K 字符,随模型校准伸缩),
-    // 在行边界截(避免截在消息中间导致摘要 LLM 看到半截)。
-    // 提高是因为结构化摘要需要更多原始材料才能准确提取规格/文件路径/命令;
-    // 图片已在上一步压成 [图片 …],这里基本全是有效文字。
-    const MAX_TRANSCRIPT = Math.max(4000, Math.floor(MAX_TRANSCRIPT_TOKENS / coefFor(snap.apiProtocol)));
+    // P2-1: 摘要模型回退链 summarize → exec → 默认(会话模型)。
+    const chain = summaryModelChain(snap);
+    const primaryModel = chain[0]?.snap.model ?? snap.model;
+    // 截断上限:摘要模型有效窗口 × 0.5(P2-1),再受 MAX_TRANSCRIPT_TOKENS 封顶;
+    // token → 字符用校准系数折算(P1-5)。在行边界截(避免截在消息中间导致摘要 LLM 看到半截)。
+    const transcriptTokens = transcriptTokenCap(primaryModel);
+    const MAX_TRANSCRIPT = Math.max(2000, Math.floor(transcriptTokens / coefFor(snap.apiProtocol)));
     let trimmed = transcript;
     if (transcript.length > MAX_TRANSCRIPT) {
       const cut = transcript.slice(0, MAX_TRANSCRIPT);
       const lastNl = cut.lastIndexOf('\n');
       trimmed = (lastNl > MAX_TRANSCRIPT * 0.5 ? cut.slice(0, lastNl) : cut) + '\n…[截断]';
     }
-    // 摘要属于"便宜优先"的子任务:允许 summarize 路由覆盖(默认仍跟随当前模型)。
-    const sumRoute = resolveModelRoute({ capability: 'summarize', settings: getSettings(), convModel: snap.model, baseModel: snap.model });
-    const sumSnap = sumRoute.model && sumRoute.model !== snap.model ? { ...snap, model: sumRoute.model } : snap;
-    const comp = await provider.streamComplete(
-      [{ role: 'system', content: sys }, { role: 'user', content: trimmed }],
-      [],
-      sumSnap,
-      signal,
-      () => {},
-    );
+    // 依次尝试候选摘要模型;失败(非 abort)才回退到下一个,最多 summarize → exec → 默认 各一次。
+    const summaryMsgsReq: ChatMsg[] = [{ role: 'system', content: sys }, { role: 'user', content: trimmed }];
+    let comp: Awaited<ReturnType<Provider['streamComplete']>> | null = null;
+    let usedSnap = snap;
+    let firstErr: unknown = null;
+    for (const cand of chain) {
+      try {
+        comp = await provider.streamComplete(summaryMsgsReq, [], cand.snap, signal, () => {});
+        usedSnap = cand.snap;
+        break;
+      } catch (e) {
+        if (!firstErr) firstErr = e;
+        if (signal.aborted) throw e; // 用户中止:不再尝试下一个模型
+      }
+    }
+    if (!comp) throw firstErr ?? new Error('摘要模型均不可用');
+    const modelFallback = usedSnap.model !== primaryModel;
+    if (modelFallback) {
+      onEvent?.({ type: 'status', text: `摘要模型 ${primaryModel} 调用失败(${String((firstErr as Error)?.message ?? firstErr).slice(0, 80)}),已回退到 ${usedSnap.model}` });
+    }
     // 摘要 LLM 调用的 cost 也要上报(否则长对话压缩成本漏报)
     if (onEvent && (comp.tokensIn > 0 || comp.tokensOut > 0)) {
-      onEvent({ type: 'cost', usd: priceUSD(sumSnap.model, comp.tokensIn, comp.tokensOut), tokens: comp.tokensIn + comp.tokensOut, tokensIn: comp.tokensIn, tokensOut: comp.tokensOut, source: 'compact' });
+      onEvent({ type: 'cost', usd: priceUSD(usedSnap.model, comp.tokensIn, comp.tokensOut), tokens: comp.tokensIn + comp.tokensOut, tokensIn: comp.tokensIn, tokensOut: comp.tokensOut, source: 'compact' });
     }
     const summary = comp.content.trim();
-    if (!summary) return [...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail];
+    if (!summary) {
+      // 摘要模型返回空内容 = 压缩失败(不静默)
+      emitCompactFallback('摘要模型返回空内容');
+      return [...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail];
+    }
     // 无界膨胀守卫:已有摘要 + 本条超过上限,或摘要总量已占预算一半 → 合并旧摘要为一条。
     // (memory/pinned 不能被合并缩小,故触发条件只按摘要部分计。)
     const shouldConsolidate = summaryMsgs.length + 1 > MAX_SUMMARY_MSGS ||
@@ -1897,7 +1991,7 @@ export async function compactHistory(
     let coreSummary = summary;
     let keptSummaries = summaryMsgs;
     if (shouldConsolidate) {
-      coreSummary = await consolidateSummaries(summaryMsgs, summary, provider, snap, signal, onEvent);
+      coreSummary = await consolidateSummaries(summaryMsgs, summary, provider, usedSnap, signal, onEvent);
       keptSummaries = [];
     }
     // 文件列表 append 到摘要末尾(程序化提取,100% 准确,不依赖 LLM)。
@@ -1906,12 +2000,17 @@ export async function compactHistory(
     if (onEvent) {
       const headTokens = head.reduce((s, m) => s + Math.floor(estMsgChars(m) * coefFor(snap.apiProtocol)) + 20, 0);
       const summaryTokens = Math.floor(finalSummary.length * coefFor(snap.apiProtocol)) + 20;
-      onEvent({ type: 'status', text: `已自动压缩 ${headTokens} → ${summaryTokens} tokens(早期对话结构化摘要)` });
-      onEvent({ type: 'context', action: 'compacted', beforeTokens: headTokens, afterTokens: summaryTokens } as AgentEvent & { type: 'context' });
+      onEvent({ type: 'status', text: `已自动压缩 ${headTokens} → ${summaryTokens} tokens(早期对话结构化摘要${modelFallback ? ` · 摘要模型回退 ${primaryModel}→${usedSnap.model}` : ''})` });
+      onEvent({ type: 'context', action: 'compacted', beforeTokens: headTokens, afterTokens: summaryTokens, model: usedSnap.model, modelFallback: modelFallback || undefined } as AgentEvent & { type: 'context' });
     }
     return [...memoryMsgs, ...pinnedMsgs, ...keptSummaries, { role: 'user', content: `[早期对话摘要]\n${finalSummary}` }, ...tail];
-  } catch {
-    return [...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail]; // 摘要失败 → 纯尾部,不丢功能
+  } catch (e) {
+    // P2-1: 摘要失败不再静默 —— 发出 fallback context 事件 + 常驻提示;仍返回纯尾部不丢功能。
+    const reason = signal.aborted
+      ? (getSettings().lang === 'en' ? 'aborted by user' : '已中止')
+      : String((e as Error)?.message ?? e);
+    emitCompactFallback(reason);
+    return [...memoryMsgs, ...pinnedMsgs, ...summaryMsgs, ...tail];
   }
 }
 

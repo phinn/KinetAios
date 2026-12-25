@@ -736,7 +736,8 @@ export type AgentEvent =
   | { type: 'status'; text: string }
   | { type: 'legis/compile'; nodes: number; edges: number; durationMs: number; degraded: boolean; reason?: string } // 立法编译结果(V4):编译成功 N 节点 / 退化 std + 原因
   | { type: 'sessionStarted'; id: string } // CLI engines (claude/codex) report their session id for --resume
-  | { type: 'context'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number } // 上下文压缩事件 → renderer 可视化
+  // P2-1: fallback=true 表示压缩失败/摘要为空 → 已跳过摘要仅保留最近消息;reason=原因;model=实际摘要模型;modelFallback=摘要模型发生回退
+  | { type: 'context'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean } // 上下文压缩事件 → renderer 可视化
   | { type: 'traj'; records: TrajRecord[] } // 轨迹:本轮模型真实看到的 messages 快照(含 system/记忆注入/压缩摘要)
   // 任务清单卡(DSH 式):引擎调 todo_write 时整表替换,renderer 渲染逐项状态卡
   | { type: 'todo'; todos: TodoItem[] }
@@ -902,6 +903,8 @@ export type ConvEvent =
   // spill 存证(v3.6.3 瘦身):dropped 截断为前 20 条×500 字符,droppedTotal 记录真实条数
   | { type: 'compaction/spill'; dropped: ChatMsg[]; droppedTotal?: number; summary?: string }
   | { type: 'context/edit'; before: number; after: number } // 手动编辑上下文:记条数变化(前后文不入事件流,见 turns.traj)
+  // P2-1: 自动压缩结果存证(含失败回退:fallback=true + reason;model=实际摘要模型;modelFallback=摘要模型回退)
+  | { type: 'context/compact'; action: 'compacted' | 'trimmed'; beforeTokens: number; afterTokens: number; fallback?: boolean; reason?: string; model?: string; modelFallback?: boolean }
   | { type: 'goal/set'; goal: string }
   | { type: 'goal/clear' }
   | { type: 'goal/complete'; rounds: number } // goal loop 检测到 [GOAL_COMPLETE]:持久存证(rounds = 实际推进的轮数)
@@ -1117,6 +1120,8 @@ export type Conversation = {
   customTitle: string | null;
   /** P1-4:后台自动生成的标题建议(不直接改 customTitle;用户采纳后才落为标题) */
   suggestedTitle?: string | null;
+  // P2-1: 最近一次上下文压缩失败的回退提示(常驻显示,直到下次成功压缩或用户关闭)
+  compactWarning?: { reason: string; at: number } | null;
   directHistory: ChatMsg[]; // Direct-only OpenAI-format, persisted for cross-turn + restart context
   engineSessionId: string | null; // claude/codex session id → --resume next turn (persisted)
   turns: Turn[];
@@ -1784,9 +1789,18 @@ export function applyEvent(conv: Conversation, ev: AgentEvent): void {
       break;
     case 'context':
       // 压缩事件:在 statusNote 里显示(可视化提示)。UI 可额外渲染进度条。
-      conv.statusNote = ev.action === 'compacted'
-        ? `已自动压缩 ${ev.beforeTokens} → ${ev.afterTokens} tokens(早期对话摘要)`
-        : `上下文过长,已裁剪 ${ev.beforeTokens} → ${ev.afterTokens} tokens`;
+      // P2-1: 压缩失败回退不再静默 —— 常驻提示(compactWarning)直到下次成功压缩或用户关闭;
+      // 成功压缩时清除旧失败提示。
+      if (ev.action === 'compacted' && ev.fallback) {
+        const reason = ev.reason || '未知原因';
+        conv.statusNote = `⚠️ 上下文压缩失败(${reason}),已跳过摘要仅保留最近消息 ${ev.beforeTokens} → ${ev.afterTokens} tokens`;
+        conv.compactWarning = { reason, at: Date.now() };
+      } else {
+        if (ev.action === 'compacted') conv.compactWarning = null;
+        conv.statusNote = ev.action === 'compacted'
+          ? `已自动压缩 ${ev.beforeTokens} → ${ev.afterTokens} tokens(早期对话摘要${ev.model ? ` · ${ev.model}${ev.modelFallback ? '(回退)' : ''}` : ''})`
+          : `上下文过长,已裁剪 ${ev.beforeTokens} → ${ev.afterTokens} tokens`;
+      }
       break;
     case 'sessionStarted':
       conv.engineSessionId = ev.id;

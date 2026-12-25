@@ -1501,6 +1501,19 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
         });
         break;
       }
+      case 'context':
+        // P2-1: 压缩事件(成功/失败回退)落事件流:考古可见「哪次压缩失败了、为什么、回退到哪个模型」。
+        store.appendEvent(conv.id, t.id, {
+          type: 'context/compact',
+          action: ev.action,
+          beforeTokens: ev.beforeTokens,
+          afterTokens: ev.afterTokens,
+          fallback: ev.fallback,
+          reason: ev.reason,
+          model: ev.model,
+          modelFallback: ev.modelFallback,
+        });
+        break;
       case 'done':
         // ⚠️ 无条件 saveTurn:空回复(思考模型烧光预算零输出)也要落库,否则 turn 永远
         // done=false,重启后还会被 resume 重发,UI 永远 running(2026-09-09 事故)。
