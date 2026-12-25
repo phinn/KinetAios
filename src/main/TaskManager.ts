@@ -7,6 +7,7 @@ import { estTokenCount } from './AgentLoop';
 import * as store from './store';
 import { getSettings, snapshot } from './settings';
 import { drainApprovalWaits } from './approval-timing';
+import { runPromptHooks } from './hooks';
 import { exportTurnOtlp } from './otlp';
 import { t } from '../shared/i18n';
 import { currentProvider, embed, GLMError, supervisorComplete } from './glm';
@@ -69,6 +70,8 @@ export class TaskManager {
   private convs = new Map<string, Conversation>();
   private order: string[] = []; // newest first
   private aborts = new Map<string, AbortController>();
+  // P1-3:SessionStart hook 每会话只跑一次(记录已跑过的 convId)
+  private hookStarted = new Set<string>();
   // Goal loop 取消标志:cancel() 设置后,runGoalLoop 的下一轮检查时退出。
   private goalLoopStopped = new Set<string>();
   // Goal loop 存活标志:从 runGoalLoop 进入到退出全程置位(含监工评估窗口)。
@@ -388,6 +391,7 @@ export class TaskManager {
     this.order = this.order.filter((x) => x !== id);
     delete this.lastEngine[id]; // P1: 清理引擎记录,防止 key 无限累积
     this.goalLoopStopped.delete(id); // P1: 清理 goal loop 停止标记
+    this.hookStarted.delete(id);
     this.extractionLocks.delete(id); // P1: 清理 extraction lock,防止残留 resolved Promise 堆积
     clearSteer(id); // P1: 清理打断缓冲,防 Map 无限累积
     clearQueuedInputs(id); // P1-2: 排队输入一并清
@@ -774,13 +778,31 @@ export class TaskManager {
     const currentTurn = conv.turns[conv.turns.length - 1];
     if (isDirectFamily(conv.engine) && currentTurn) currentTurn.histStart = conv.directHistory?.length ?? 0;
 
+    // P1-3 生命周期 hooks:SessionStart(每会话一次)+ UserPromptSubmit(每轮)。
+    // deny 直接失败本 turn;输出作为 [hook] 上下文拼进 contextBlock。hook 异常不阻断主流程。
+    let hookBlock = '';
+    try {
+      const hcwd = conv.cwd || '';
+      if (!this.hookStarted.has(conv.id)) {
+        this.hookStarted.add(conv.id);
+        const sr = runPromptHooks('SessionStart', undefined, hcwd, conv.id);
+        if (sr.context) hookBlock += `\n\n${sr.context}`;
+      }
+      const up = runPromptHooks('UserPromptSubmit', prompt, hcwd, conv.id);
+      if (up.decision === 'deny') {
+        this.failTurn(conv, prompt, `🚫 Hook 拦截: ${up.reason ?? 'UserPromptSubmit denied'}`);
+        return;
+      }
+      if (up.context) hookBlock += `\n\n${up.context}`;
+    } catch { /* hooks 失败不阻断发送 */ }
+
     // 保存 run promise:detach 模式立即返回,阻塞模式在函数尾部 await 它。
     // Keep the run promise: detach resolves early; blocking mode awaits it below.
     const runPromise = engine.run({
       conv,
       memoryBlock: await this.memoryBlock(conv),
       rulesBlock: loadRulesBlock(conv.cwd),
-      contextBlock: loadContextBlock(conv.cwd),
+      contextBlock: loadContextBlock(conv.cwd) + hookBlock,
       skillBlock,
       refBlock,
       signal: ac.signal,
@@ -1251,6 +1273,8 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     // P1-2:终态(非 abort、非 deep handoff)→ 稍后自动消费排队输入(此时 applyEvent 已把 status 置 ready)
     if ((ev.type === 'done' || ev.type === 'error') && !signal.aborted && !(ev.type === 'done' && ev.handoff === true)) {
       this.scheduleQueuedDispatch(id);
+      // P1-3:TurnEnd hook(异步兜底:失败只记录不阻断)
+      try { setTimeout(() => { try { runPromptHooks('TurnEnd', undefined, conv.cwd, id); } catch { /* ignore */ } }, 0); } catch { /* ignore */ }
     }
     // 任务完成通知:done/error 都是 turn 终态。用户 cancel 不通知(cancel() 自己不走路径,
     // 但 abort 可能引发 engine 内部 error 事件 → 用 signal.aborted 区分)。

@@ -1254,6 +1254,12 @@ export interface KinetAPI {
   interrupt(id: string, text: string): Promise<boolean>;
   /** P1-2:撤回排队输入(queuedId 省略 = 最早一条);返回剩余队列 */
   dequeueInput(id: string, queuedId?: string): Promise<Array<{ id: string; text: string; at: number }>>;
+  /** P1-3:生命周期 hooks 管理 */
+  getUserHooksRaw(): Promise<string>;
+  saveUserHooksRaw(raw: string): Promise<{ ok: boolean; count?: number; error?: string }>;
+  hooksProjectStatus(cwd: string): Promise<{ exists: boolean; trusted: boolean; count: number; file: string }>;
+  hooksTrustProject(cwd: string): Promise<boolean>;
+  hooksUntrustProject(cwd: string): Promise<boolean>;
   deleteConversation(id: string): Promise<boolean>;
   clearConversation(id: string): Promise<boolean>;
   rename(id: string, title: string): Promise<boolean>;

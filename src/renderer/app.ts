@@ -7236,6 +7236,10 @@ async function showSettings() {
           ${[['1', '100%'], ['0.5', '50%'], ['0.1', '10%'], ['0', '0%']].map(([v, l]) => `<option value="${v}" ${Number(s.otlp?.sampleRate ?? 1) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}
         </select></div>
         <div class="field-desc">${tr('settings.otlp.desc')}</div>
+        <div class="field"><label>${tr('settings.hooks')}</label></div>
+        <textarea id="s-hooks-json" rows="4" spellcheck="false" placeholder='{"hooks":[{"event":"PreToolUse","matcher":"tool:shell","command":"echo deny: 禁止操作 .env"}]}'></textarea>
+        <div class="row"><button id="s-hooks-save" class="ghost">${tr('settings.hooks.save')}</button><span id="s-hooks-msg" class="field-desc"></span></div>
+        <div class="field-desc">${tr('settings.hooks.desc')}</div>
       </div>
       </div><!-- /engine panel -->
 
@@ -8610,6 +8614,19 @@ async function showSettings() {
   initSkillsTab();
   void refreshGuardianStatsBlock();
   void refreshModelCapsCard(s.model);
+  // P1-3:hooks 管理(用户级 hooks.json 文本编辑 + 保存)
+  {
+    const ta = document.getElementById('s-hooks-json') as HTMLTextAreaElement | null;
+    const saveBtn = document.getElementById('s-hooks-save') as HTMLButtonElement | null;
+    if (ta) void api.getUserHooksRaw().then((raw) => { ta.value = raw; }).catch(() => {});
+    if (ta && saveBtn) {
+      saveBtn.onclick = async () => {
+        const r = await api.saveUserHooksRaw(ta.value);
+        const msg = document.getElementById('s-hooks-msg');
+        if (msg) msg.textContent = r.ok ? tr('settings.hooks.saved', { n: r.count ?? 0 }) : (r.error ?? 'error');
+      };
+    }
+  }
 }
 
 // ── 技能(Skills)tab:列表 + 弹层查看/编辑源文件 ──

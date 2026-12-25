@@ -14,6 +14,12 @@ const api: KinetAPI = {
   cancel: (id) => ipcRenderer.invoke('cancel', id),
   interrupt: (id, text) => ipcRenderer.invoke('interrupt', id, text),
   dequeueInput: (id, queuedId) => ipcRenderer.invoke('dequeue-input', id, queuedId),
+  // P1-3:生命周期 hooks
+  getUserHooksRaw: () => ipcRenderer.invoke('hooks-get-user'),
+  saveUserHooksRaw: (raw) => ipcRenderer.invoke('hooks-save-user', raw),
+  hooksProjectStatus: (cwd) => ipcRenderer.invoke('hooks-project-status', cwd),
+  hooksTrustProject: (cwd) => ipcRenderer.invoke('hooks-trust-project', cwd),
+  hooksUntrustProject: (cwd) => ipcRenderer.invoke('hooks-untrust-project', cwd),
   listJobs: (convId) => ipcRenderer.invoke('job-list', convId),
   getJob: (id) => ipcRenderer.invoke('job-get', id),
   killJob: (id, reason) => ipcRenderer.invoke('job-kill', id, reason),

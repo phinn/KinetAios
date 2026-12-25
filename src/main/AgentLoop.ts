@@ -8,6 +8,7 @@ import { resolveModelRoute } from './model-router';
 import { t } from '../shared/i18n';
 import { getSettings } from './settings';
 import { pullSteer, steerMessage } from './steer';
+import { runPreToolUseHooks, runPostToolUseHooks } from './hooks';
 // shell 命令的只读判定(与 main.ts 的 confirm 白名单同源)—— 用来识别「探查」调用
 import { isReadOnlyCommand } from './shell-readonly';
 import fs from 'node:fs';
@@ -1049,12 +1050,35 @@ async function executeWithParsedArgs(tool: Tool, tc: { name: string; arguments: 
 
 // runToolReal:真正调用工具 runner。错误包装与原 execute 一致(abort 时返回'[已停止]'而非错误文本)。
 async function runToolReal(tool: Tool, tc: { name: string; arguments: string }, args: Record<string, unknown>, ctx: ToolCtx): Promise<string> {
+  // P1-3:PreToolUse hooks(用户级/已信任的项目级)——可 deny / ask / 改写参数;
+  // hook 自身失败只记录不阻断(见 hooks.parseHookOutput)。任何异常都不能拖垮工具调用。
+  let finalArgs = args;
   try {
-    return await tool.run(args, ctx);
+    const pre = runPreToolUseHooks(tc.name, JSON.stringify(args), ctx.cwd, ctx.convId);
+    if (pre.decision === 'deny') {
+      return `🚫 Hook 拦截(${tc.name}): ${pre.reason ?? 'PreToolUse denied'}`;
+    }
+    if (pre.decision === 'ask') {
+      const ok = await ctx.confirm(`⚠️ Hook 要求确认 ${tc.name}: ${pre.reason ?? ''}\n${JSON.stringify(finalArgs).slice(0, 500)}`, {
+        cwd: ctx.cwd, source: 'other', convId: ctx.convId, rawCmd: JSON.stringify(finalArgs).slice(0, 400),
+      });
+      if (!ok) return `❌ 用户拒绝执行(由 Hook 提示确认): ${tc.name}`;
+    }
+    if (pre.args) finalArgs = pre.args;
+  } catch { /* hooks 管道失败不影响工具执行 */ }
+  let result: string;
+  try {
+    result = await tool.run(finalArgs, ctx);
   } catch (e) {
     if (ctx.signal?.aborted) return '[已停止]';
-    return `工具出错: ${e}`;
+    result = `工具出错: ${e}`;
   }
+  // P1-3:PostToolUse 输出截断(≤500 字/条)后追加为 [hook] 上下文反馈
+  try {
+    const fb = runPostToolUseHooks(tc.name, JSON.stringify(finalArgs), result, ctx.cwd, ctx.convId);
+    if (fb) result += fb;
+  } catch { /* ignore */ }
+  return result;
 }
 
 // 轨迹快照:把最终 messages 转成可持久化的 TrajRecord 列表。

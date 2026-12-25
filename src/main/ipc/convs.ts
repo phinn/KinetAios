@@ -104,6 +104,12 @@ export function register(): void {
   });
 
   ipcMain.handle('get-settings', () => getSettings());
+  // P1-3:生命周期 hooks 管理(用户级 hooks.json 读写 + 项目级 hooks 信任)
+  ipcMain.handle('hooks-get-user', () => require('../hooks').getUserHooksRaw());
+  ipcMain.handle('hooks-save-user', (_e, raw: string) => require('../hooks').saveUserHooksRaw(String(raw ?? '')));
+  ipcMain.handle('hooks-project-status', (_e, cwd: string) => require('../hooks').projectHooksStatus(String(cwd ?? '')));
+  ipcMain.handle('hooks-trust-project', (_e, cwd: string) => require('../hooks').trustProjectHooks(String(cwd ?? '')));
+  ipcMain.handle('hooks-untrust-project', (_e, cwd: string) => { require('../hooks').untrustProjectHooks(String(cwd ?? '')); return true; });
   ipcMain.handle('save-settings', (_e, s: AppSettings) => {
     const old = getSettings();
     // Goal 监工参数归一化:防负数/NaN/非数组从渲染层漏进来(main 侧白名单式兜底)。
