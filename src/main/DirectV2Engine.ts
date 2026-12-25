@@ -33,6 +33,7 @@ import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { codemodeTool, codemodePromptSection } from './codemode';
 import { getSettings, snapshot } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
+import { rolePromptAddon } from './agent-roles';
 import { resolveModelCaps } from './model-caps';
 import { withExecRoute, withPlanRoute } from './model-router';
 import { pullSteer, steerMessage } from './steer';
@@ -1379,7 +1380,7 @@ ${failedDetail || '  (无)'}
         if (totalUsd > 0) onEvent({ type: 'cost', usd: totalUsd, tokens: totalTokens, tokensIn: totalIn, tokensOut: totalOut, source: 'team:broadcast' });
         return { text: parts.join('\n'), answers };
       },
-      spawn: async ({ prompt: sub, signal: childSignal, engine, model, scope }) => {
+      spawn: async ({ prompt: sub, signal: childSignal, engine, model, scope, role }) => {
         // 跨引擎子任务(v2 也支持调用 claude/codex 一次性任务)
         if (engine === 'claudeCode' || engine === 'codex') {
           const { runCliOneShot } = await import('./engines');
@@ -1430,7 +1431,8 @@ ${failedDetail || '  (无)'}
           out = await runAgentLoop({
             provider: subProvider,
             tools: readOnlyTools(),
-            systemPrompt: SUBAGENT_PROMPT,
+            // 团队进化 1:role 命中角色库 → 追加角色设定与交付物要求
+            systemPrompt: SUBAGENT_PROMPT + rolePromptAddon(role ?? '', conv.cwd),
             snapshot: subSnap,
             userInput: finalPrompt,
             history: [], // P1:scope 已合并到 userInput,保持空 history

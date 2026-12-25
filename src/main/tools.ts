@@ -8,6 +8,7 @@ import dns from 'node:dns/promises';
 import { grepToolOutput } from './tool-spill';
 import { waitFor, formatWaitResult, inferWaitKind, WAIT_KINDS, type WaitKind, type WaitSpec } from './wait-for';
 import { formatPathMiss } from './did-you-mean';
+import { getRole, roleCatalogText } from './agent-roles';
 import crypto from 'node:crypto';
 
 // 原子写:同目录 tmp 文件 + rename 替换。直接 writeFileSync 覆盖在写一半崩溃/断电时会留下
@@ -227,6 +228,8 @@ export interface ToolCtx {
     engine?: SubEngine;
     // 子 agent 用的模型(仅 Direct 引擎生效)。不传 = 复用主 agent 的 model。
     model?: string;
+    // 团队进化 1:role 命中角色库时套用该角色的专业提示词/交付物格式(引擎侧解析)
+    role?: string;
     // P1:子 agent 拿到多少 parent history。默认 'none'(完全独立)。
     scope?: SpawnScopeConfig;
     // parent history:spawn 实现方用来按 scope 切片,不传给子 agent 自身。
@@ -2557,6 +2560,7 @@ const dispatchAgent: Tool = {
   description:
     '派发一个独立子任务给子 agent(独立上下文)。默认走 Direct 引擎(只读工具集:read_file/grep/glob/web_fetch/recall_memory/recall_fact)。设 engine=claudeCode 或 codex 跨引擎:走对应 CLI 的 one-shot(同样只读)。用于并行探索或大任务分解,可以借力更强的模型完成子任务。子 agent 不能写文件、不能起 shell、不能再派发子任务;完成后用文本汇报结果。\n\n' +
     '**model 参数**:已忽略 — 子 agent 模型由设置决定(频道子模型 > 全局子 Agent 模型 > 主模型),传了也无效,不要传。\n\n' +
+    '**role 参数**:填角色库里的角色 id(如 "code-reviewer" / "researcher" / "copywriter"),子 agent 会自动套用该角色的专业提示词与交付物格式;省略 = 通用只读子 agent。\n\n' +
     '**scope 参数(关键)**:决定子 agent 拿到多少 parent conversation 历史。\n' +
     '- "none"(默认):子 agent 完全独立,只看到 prompt。最便宜,适合"独立探索/查文档"任务。\n' +
     '- "last_n_turns":注入 parent 最近 N 轮 user/assistant(默认 N=3)。子 agent 知道"在干嘛",适合"基于刚才对话的延伸任务"。\n' +
@@ -2590,6 +2594,10 @@ const dispatchAgent: Tool = {
           },
         },
       },
+      role: {
+        type: 'string',
+        description: '可选:角色库里的角色 id(如 "code-reviewer"/"researcher"/"copywriter"),或自定义职责文本。命中角色库时子 agent 自动套用该角色的专业提示词与交付物格式;省略 = 通用子 agent。',
+      },
     },
     required: ['prompt'],
   },
@@ -2615,6 +2623,7 @@ const dispatchAgent: Tool = {
         engine,
         model: args.model ? String(args.model) : undefined,
         scope,
+        role: args.role ? String(args.role) : undefined,
       });
     } catch (e) {
       const err = e as Error;
@@ -2647,12 +2656,12 @@ const spawnTeam: Tool = {
     properties: {
       members: {
         type: 'array',
-        description: '成员列表。每个 member 必须有 name(短标识)和 role(职责描述,如 "explorer"/"reviewer")',
+        description: '成员列表。每个 member 必须有 name(短标识)和 role(角色:优先填角色库里的角色 id 如 "architect"/"copywriter"/"code-reviewer",或填自定义职责文本如 "前端模块探查")',
         items: {
           type: 'object',
           properties: {
             name: { type: 'string', description: '成员名(团队内唯一,用于 team_send)' },
-            role: { type: 'string', description: '角色描述,如 "前端模块探查"、"数据库架构评审"' },
+            role: { type: 'string', description: '角色 id(命中角色库 → 套用专业提示词与交付物格式)或自定义职责描述' },
           },
           required: ['name', 'role'],
         },
@@ -2690,7 +2699,11 @@ const spawnTeam: Tool = {
     ensureBoard(teamId); // 预建共享黑板(team_id 键;成员结论自动沉淀,读侧 kinet_bb_read)
     return JSON.stringify({
       team_id: teamId,
-      members: members.map((m) => ({ name: m.name, role: m.role })),
+      // 团队进化 1:返回每个成员命中的角色(未命中 → null,按自定义职责文本运行)
+      members: members.map((m) => {
+        const r = getRole(String(m.role ?? ''), ctx.cwd);
+        return { name: m.name, role: m.role, role_id: r?.id ?? null, role_title: r?.name ?? null };
+      }),
       blackboard: 'enabled(共享黑板已开:各成员结论会自动沉淀,读侧用 kinet_bb_read list/read)',
     });
   },
@@ -4430,7 +4443,14 @@ const usageStatsTool: Tool = {
 };
 
 export function builtinTools(): Tool[] {
-  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchAgent, spawnTeam, teamBroadcast, teamSend, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
+  // 团队进化 1:角色目录注入 dispatch_agent / spawn_team 描述(模型选角色时直接看 id,不必先调工具)
+  const catalog = roleCatalogText();
+  const roleNote = catalog
+    ? `\n\n**可用角色目录**(role 直接填角色 id;命中后自动套用该角色的专业提示词与交付物格式;也可填自定义职责文本):\n${catalog}`
+    : '';
+  const dispatchWithRoles: Tool = roleNote ? { ...dispatchAgent, description: dispatchAgent.description + roleNote } : dispatchAgent;
+  const teamWithRoles: Tool = roleNote ? { ...spawnTeam, description: spawnTeam.description + roleNote } : spawnTeam;
+  return [shell, waitForTool, readFile, writeFile, editFile, grep, glob, repoMapTool, diagnosticsTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, askUser, recallMemory, gitDiff, rememberFact, recallFact, memoryReplace, memoryAppend, lessonManage, dispatchWithRoles, teamWithRoles, teamBroadcast, teamSend, teamClose, workflowRun, workflowJobTool, jobResultTool, skillCheckTool, remoteAgentTool, videoGen, feishuSendFile, wecomSendFile, screenshot, screenshot_window, verifyVisual, mouseAction, mouseScrollTool, mouseDragTool, keyboardTypeTool, keyboardKeyTool, browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool, browserEvalTool, browserScreenshotTool, browserUploadTool, browserCookieTool, browserTabsTool, axScriptTool, todoWrite, intentTool, intentDoneTool, trustReportTool, cronList, cronManage, wecomApprovalList, wecomApprovalDetail];
 }
 
 // 内置工具 + 用户插件(<userData>/plugins/*)贡献的工具。

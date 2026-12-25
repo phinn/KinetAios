@@ -23,6 +23,7 @@ import { INTENT_LEDGER_HINT } from './intent-ledger';
 import { pullFailureDirective, isToolCoolingDown } from './failure-policy';
 import { getSettings, snapshot } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
+import { rolePromptAddon } from './agent-roles';
 import { resolveModelCaps } from './model-caps';
 import { t } from '../shared/i18n';
 import { mcp } from './mcp';
@@ -521,7 +522,7 @@ class DirectEngine implements Engine {
         if (totalUsd > 0 || totalTokens > 0) onEvent({ type: 'cost', usd: totalUsd, tokens: totalTokens, tokensIn: totalIn, tokensOut: totalOut, cacheRead: totalCache || undefined, source: 'team:broadcast' });
         return { text: parts.join('\n'), answers };
       },
-      spawn: async ({ prompt: sub, signal: childSignal, engine, model, scope }) => {
+      spawn: async ({ prompt: sub, signal: childSignal, engine, model, scope, role }) => {
         // 跨引擎子任务:claudeCode / codex 走 CLI one-shot(只读,不递归)。
         // ponytail: 不复用 ClaudeCodeEngine/CodexEngine 的 stream-json 解析,直接 execFile + 取 stdout。
         if (engine === 'claudeCode' || engine === 'codex') {
@@ -570,7 +571,8 @@ class DirectEngine implements Engine {
           out = await runAgentLoop({
             provider: subProvider,
             tools: readOnlyTools(),
-            systemPrompt: SUBAGENT_PROMPT,
+            // 团队进化 1:role 命中角色库 → 追加角色设定与交付物要求(未命中保持原 SUBAGENT_PROMPT)
+            systemPrompt: SUBAGENT_PROMPT + rolePromptAddon(role ?? '', conv.cwd),
             snapshot: subSnap,
             userInput: finalPrompt,
             history: [], // P1:scope 切片已合并到 userInput,这里保持空 history

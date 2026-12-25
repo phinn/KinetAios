@@ -24,6 +24,7 @@ import { getBoard, ensureBoard } from './blackboard';
 import { SUBAGENT_PROMPT, SUBAGENT_TIMEOUT_MS } from './engines';
 import { getSettings } from './settings';
 import { resolveSubagentLimits, subagentMaxTurnsOpt, createSubagentGuard } from './subagent-budget';
+import { rolePromptAddon } from './agent-roles';
 
 const TEAM_TIMEOUT_MS = SUBAGENT_TIMEOUT_MS; // 单次 member 回答超时(与 dispatch_agent 对齐,8min)
 
@@ -122,13 +123,15 @@ export async function runMember(opts: {
 
   const teamId = opts.runOpts.teamId;
   const tools = readOnlyTools({ teamId }); // 黑板读工具在 readOnlyTools 内按 teamId 注入(无全局态)
+  // 团队进化 1:role 命中角色库 → 追加该角色的专业提示词与交付物格式;自定义职责文本保持原样
+  const roleAddon = rolePromptAddon(member.role, cwd);
   let out: ChatMsg[];
   let answer = '';
   try {
     out = await runAgentLoop({
       provider,
       tools,
-      systemPrompt: SUBAGENT_PROMPT + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
+      systemPrompt: SUBAGENT_PROMPT + roleAddon + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
       snapshot: snap,
       userInput: memberPrompt,
       history,
