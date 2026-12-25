@@ -5767,18 +5767,40 @@ async function steerNow(convId: string, text: string, imgs?: { name: string; dat
 function renderQueue(): void {
   const row = document.getElementById('queue-row');
   if (!row) return;
-  const q = selectedId ? queuedByConv.get(selectedId) : undefined;
-  const sig = q?.length ? q.map((m) => m.text.slice(0, 40) + (m.imgs?.length ? `+${m.imgs.length}img` : '')).join('\u0001') : '';
+  const sid = selectedId;
+  const q = sid ? queuedByConv.get(sid) : undefined;
+  // P1-2:主进程排队(运行中 send → 主进程入队,回合结束自动消费)也画成可撤回 chip
+  const mainQ = sid ? (convs.get(sid)?.queuedInputs ?? []) : [];
+  const sig = [
+    ...mainQ.map((m) => 'M' + m.id + ':' + m.text.slice(0, 40)),
+    ...(q ?? []).map((m) => 'L' + m.text.slice(0, 40) + (m.imgs?.length ? `+${m.imgs.length}img` : '')),
+  ].join('\u0001');
   if (sig === queueRenderCache) return;
   queueRenderCache = sig;
-  if (!q?.length) { row.hidden = true; row.innerHTML = ''; return; }
+  if (!q?.length && !mainQ.length) { row.hidden = true; row.innerHTML = ''; return; }
   row.hidden = false;
   row.innerHTML = '';
   const label = document.createElement('span');
   label.className = 'queue-label';
   label.textContent = tr('queue.pending');
   row.appendChild(label);
-  q.forEach((m, idx) => {
+  // 主进程队列 chips(仅文本;✕ 撤回走 IPC,主进程会广播新会话状态)
+  mainQ.forEach((m) => {
+    const chip = document.createElement('span');
+    chip.className = 'queue-chip';
+    const txt = document.createElement('span');
+    txt.className = 'q-text';
+    txt.textContent = m.text.slice(0, 60) + (m.text.length > 60 ? '…' : '');
+    chip.appendChild(txt);
+    const rm = document.createElement('button');
+    rm.className = 'q-rm ghost';
+    rm.textContent = '✕';
+    rm.title = tr('queue.withdraw');
+    rm.onclick = () => { if (sid) void api.dequeueInput(sid, m.id).then(() => renderQueue()); };
+    chip.appendChild(rm);
+    row.appendChild(chip);
+  });
+  (q ?? []).forEach((m, idx) => {
     const chip = document.createElement('span');
     chip.className = 'queue-chip';
     const txt = document.createElement('span');
@@ -5787,7 +5809,6 @@ function renderQueue(): void {
     txt.textContent = (m.text.slice(0, 60) + (m.text.length > 60 ? '…' : '') || '(图片)') + imgTag;
     chip.appendChild(txt);
     // ⚡ 立即打断:队首消息可转为 Steer 注入运行中的任务(仅 Direct 系引擎)。
-    const sid = selectedId;
     if (idx === 0 && sid && convs.get(sid)?.status === 'running') {
       const st = document.createElement('button');
       st.className = 'q-steer ghost';

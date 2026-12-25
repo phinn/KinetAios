@@ -1124,6 +1124,8 @@ export type Conversation = {
   firstPrompt?: string; // 首条 prompt(标题兜底,替代 turns[0]?.prompt)
   status: ConvStatus;
   statusNote: string | null;
+  /** P1-2:主进程排队中的输入(运行中 send 入队,回合结束按序消费;UI 画 chip 可撤回) */
+  queuedInputs?: Array<{ id: string; text: string; at: number }>;
   cost: number;
   tokens: number;
   /** 聚合输入/输出 token(启动时 SQL 从 turns 汇总;运行时随 cost 事件累加;旧数据无值) */
@@ -1250,6 +1252,8 @@ export interface KinetAPI {
   cancel(id: string): Promise<boolean>;
   /** 用户打断(Steer):运行中会话原地转向,文本注入引擎下一轮上下文。仅 Direct 系引擎支持。 */
   interrupt(id: string, text: string): Promise<boolean>;
+  /** P1-2:撤回排队输入(queuedId 省略 = 最早一条);返回剩余队列 */
+  dequeueInput(id: string, queuedId?: string): Promise<Array<{ id: string; text: string; at: number }>>;
   deleteConversation(id: string): Promise<boolean>;
   clearConversation(id: string): Promise<boolean>;
   rename(id: string, title: string): Promise<boolean>;

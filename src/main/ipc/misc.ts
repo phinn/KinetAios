@@ -102,6 +102,8 @@ export function register(): void {
   // 用户打断(Steer):不取消运行中的 turn,把文本注入引擎下一轮上下文。
   // 返回 false = 会话没在跑 / 非 Direct 系引擎(无注入通道)。
   ipcMain.handle('interrupt', (_e, id: string, text: string) => deps.taskManager().interrupt(id, String(text ?? '')));
+  // P1-2:撤回主进程排队输入(运行中 send 的队列)
+  ipcMain.handle('dequeue-input', (_e, id: string, queuedId?: string) => deps.taskManager().dequeueInput(id, queuedId));
   ipcMain.handle('delete-conversation', (_e, id: string) => {
     deps.drainConfirms();
     jobManager().purgeConv(id); // 级联:kill 未完成 job + 删 job 行

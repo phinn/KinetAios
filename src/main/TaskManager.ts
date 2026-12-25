@@ -16,7 +16,7 @@ import { distillSkill } from './skill-distill';
 import { sweepSkillArchive } from './skill-archive';
 import { applyPin } from './pin-history';
 import { codingPlan5hPct } from './quota';
-import { pushSteer, clearSteer, clearKillHook, triggerKill, pushCorrection, clearCorrection, pullCorrection, peekCorrection, correctionText } from './steer';
+import { pushSteer, clearSteer, clearKillHook, triggerKill, pushCorrection, clearCorrection, pullCorrection, peekCorrection, correctionText, enqueueInput, listQueuedInputs, pullQueuedInput, removeQueuedInput, clearQueuedInputs, type QueuedInput } from './steer';
 import { CORRECTION_RE, isReask } from './turn-signal';
 import { attributeTurnFailure } from './turn-attribution';
 import { decideFailureResponse, pushFailureDirective, cooldownTool, clearFailureState } from './failure-policy';
@@ -390,6 +390,7 @@ export class TaskManager {
     this.goalLoopStopped.delete(id); // P1: 清理 goal loop 停止标记
     this.extractionLocks.delete(id); // P1: 清理 extraction lock,防止残留 resolved Promise 堆积
     clearSteer(id); // P1: 清理打断缓冲,防 Map 无限累积
+    clearQueuedInputs(id); // P1-2: 排队输入一并清
     clearCorrection(id); // P1: goal 修正队列一并清(防泄漏到同 id 的新会话)
     clearKillHook(id); // P1: kill hook 同步撤(防泄漏到同 id 的新会话)
     clearFailureState(id); // 归因策略:复盘指令与工具冷却随会话销毁
@@ -404,6 +405,8 @@ export class TaskManager {
     const conv = this.convs.get(id);
     if (!conv) return;
     clearSteer(id); // 清空上下文时打断缓冲一并作废
+    clearQueuedInputs(id);
+    delete conv.queuedInputs;
     clearKillHook(id); // sessionId 已清,resume 不可能;kill hook 同步作废
     conv.turns = [];
     conv.directHistory = [];
@@ -487,6 +490,8 @@ export class TaskManager {
       }
       conv.status = 'ready';
       this.emit.emitConversation(conv);
+      // P1-2:显式停止后仍按序消费已排队的输入(停止的是当前轮,不是丢弃队列)
+      this.scheduleQueuedDispatch(id);
     }
   }
 
@@ -513,6 +518,43 @@ export class TaskManager {
     conv.statusNote = t(getSettings().lang, 'tmgr.steered');
     this.emit.emitConversation(conv);
     return true;
+  }
+
+  /** P1-2:把队列内容同步到会话对象(渲染层据此画排队 chip,可撤回) */
+  private syncQueued(conv: Conversation): void {
+    const q = listQueuedInputs(conv.id);
+    if (q.length) conv.queuedInputs = q;
+    else delete conv.queuedInputs;
+  }
+
+  /** P1-2:撤回一条排队输入(queuedId 省略 = 撤回最早一条);返回剩余列表 */
+  dequeueInput(id: string, queuedId?: string): QueuedInput[] {
+    const conv = this.convs.get(id);
+    const list = removeQueuedInput(id, queuedId);
+    if (conv) {
+      this.syncQueued(conv);
+      this.emit.emitConversation(conv);
+    }
+    return list;
+  }
+
+  /** P1-2:回合结束(或显式停止)后,若会话空闲且有排队输入 → 自动开下一轮 */
+  private scheduleQueuedDispatch(id: string): void {
+    setTimeout(() => {
+      try {
+        const conv = this.convs.get(id);
+        if (!conv || conv.status !== 'ready' || conv.goal || !this.convs.has(id)) return;
+        const next = pullQueuedInput(id);
+        if (!next) {
+          if (conv.queuedInputs) { delete conv.queuedInputs; this.emit.emitConversation(conv); }
+          return;
+        }
+        this.syncQueued(conv);
+        conv.statusNote = t(getSettings().lang, 'tmgr.queuedDispatch');
+        this.emit.emitConversation(conv);
+        void this.sendDetached(id, next.text).catch(() => {});
+      } catch { /* 排队调度失败不影响主流程 */ }
+    }, 0);
   }
 
   async send(id: string, text: string): Promise<void> {
@@ -643,12 +685,20 @@ export class TaskManager {
       return;
     }
 
-    // ── 非 goal 会话 running guard:双跑防线(2026-10-14 事故)──
-    // renderer 状态可能陈旧,且飞书/语音/cron 等入口绕过 UI 直接调 send。若 running 中放行,
-    // 同一会话会出现两个 engine.run 并行:旧轮收尾 finally 无条件 aborts.delete(id),会把
-    // 新轮刚注册的 AC 误删 —— 之后用户点停止,aborts.get(id) 为空,停止永远无效。
-    // 统一语义:running 中来新消息 = 停旧开新(与 renderer 行为一致)。
-    if (conv.status === 'running') this.cancel(id);
+    // ── 非 goal 会话 running guard:双跑防线(2026-10-14 事故)+ P1-2 排队 ──
+    // 同一会话不能并行两个 engine.run(旧轮收尾会误删新轮 AC,停止失效)。
+    // P1-2:running 中来新消息不再 cancel 旧轮(丢工具进度),改为入主进程队列;
+    // 当前回合结束(done/error/cancel)后按序取出、自动开下一轮。显式停止仍走 cancel。
+    if (conv.status === 'running') {
+      const item = enqueueInput(conv.id, prompt);
+      if (item) {
+        this.syncQueued(conv);
+        conv.statusNote = t(getSettings().lang, 'tmgr.queued');
+        store.touchConversation(conv.id);
+        this.emit.emitConversation(conv);
+        return;
+      }
+    }
 
     store.appendMessage('user', prompt, conv.id);
     conv.turns.push(newTurn(prompt));
@@ -1198,6 +1248,10 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
     }
     this.emit.emitEvent(id, ev);
     this.persist(conv, ev);
+    // P1-2:终态(非 abort、非 deep handoff)→ 稍后自动消费排队输入(此时 applyEvent 已把 status 置 ready)
+    if ((ev.type === 'done' || ev.type === 'error') && !signal.aborted && !(ev.type === 'done' && ev.handoff === true)) {
+      this.scheduleQueuedDispatch(id);
+    }
     // 任务完成通知:done/error 都是 turn 终态。用户 cancel 不通知(cancel() 自己不走路径,
     // 但 abort 可能引发 engine 内部 error 事件 → 用 signal.aborted 区分)。
     if (ev.type === 'done' || ev.type === 'error') {

@@ -11,35 +11,96 @@
 // - 不 abort、不换 turn:同一个 turn 继续流式输出,进度零丢失。
 // - 注入的消息**不带 _transient**:打断是真实用户输入,应写回 directHistory,
 //   后续轮次(甚至后续 turn 的 planner/Judge)都要看得到。
-// - 只存最新一条:打断期间用户再次 ⌘Enter,覆盖旧文本(UI 会立即反馈)。
+// - P1-2:多条打断按 FIFO 排队(不再 latest-wins 覆盖):每个循环边界取一条,
+//   连发多条不会只剩最后一条。
 // - pull 是"取走即清除":引擎仅在确定要消费时才 pull;终态(done/error 已发)
 //   后禁止 pull,残留文本由 TaskManager 收尾 clearSteer 统一清理。
-//
-// Steer buffer: latest-wins. inject() while a pending steer exists overwrites it;
-// pull() atomically takes it at the next engine-loop boundary.
 import type { ChatMsg } from '../shared/types';
 
-const buffers = new Map<string, { text: string; at: number }>();
+export interface QueuedInput {
+  id: string;
+  text: string;
+  at: number;
+}
 
-/** UI → 主进程:登记一条打断文本(覆盖旧值)。返回 false = 会话没在跑,没登记。 */
+const steerQueues = new Map<string, QueuedInput[]>();
+let qSeq = 0;
+function nextQid(): string {
+  return `q${Date.now().toString(36)}_${qSeq++}`;
+}
+
+/** UI → 主进程:登记一条打断文本(FIFO 追加,多条按序消费)。返回 false = 文本为空。 */
 export function pushSteer(convId: string, text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  buffers.set(convId, { text: t, at: Date.now() });
+  const q = steerQueues.get(convId) ?? [];
+  q.push({ id: nextQid(), text: t, at: Date.now() });
+  if (q.length > 50) q.splice(0, q.length - 50);
+  steerQueues.set(convId, q);
   return true;
 }
 
-/** 引擎循环边界调用:取走(并清除)待注入的打断文本;无则返回 null。 */
+/** 引擎循环边界调用:取走(并清除)最早一条待注入的打断文本;无则返回 null。 */
 export function pullSteer(convId: string): string | null {
-  const b = buffers.get(convId);
-  if (!b) return null;
-  buffers.delete(convId);
-  return b.text;
+  const q = steerQueues.get(convId);
+  if (!q?.length) return null;
+  const head = q.shift()!;
+  if (!q.length) steerQueues.delete(convId);
+  return head.text;
+}
+
+/** 当前待注入的打断条数/TaskManager 同步给 UI 用 */
+export function listSteer(convId: string): QueuedInput[] {
+  return (steerQueues.get(convId) ?? []).map((x) => ({ ...x }));
 }
 
 /** 会话删除/引擎退出时清理,防 Map 无限累积。 */
 export function clearSteer(convId: string): void {
-  buffers.delete(convId);
+  steerQueues.delete(convId);
+}
+
+// ── P1-2:运行中输入排队(per-conversation queued inputs)──
+// 运行中普通 send 不再 cancel 旧轮(丢工具进度),而是入队;回合结束(ready)后主进程按序取出、
+// 自动开下一轮。每条带 id,UI 可单条撤回(dequeueInput)或全部撤回。
+// 与 steer 的区别:queued input 在「轮间」按序消费(下一轮),steer 在「轮内」立即注入当前轮。
+const inputQueues = new Map<string, QueuedInput[]>();
+
+export function enqueueInput(convId: string, text: string): QueuedInput | null {
+  const t = text.trim();
+  if (!t) return null;
+  const q = inputQueues.get(convId) ?? [];
+  const item: QueuedInput = { id: nextQid(), text: t, at: Date.now() };
+  q.push(item);
+  if (q.length > 50) q.splice(0, q.length - 50);
+  inputQueues.set(convId, q);
+  return item;
+}
+
+export function listQueuedInputs(convId: string): QueuedInput[] {
+  return (inputQueues.get(convId) ?? []).map((x) => ({ ...x }));
+}
+
+/** 取出最早一条排队输入(轮间消费);无则返回 null。 */
+export function pullQueuedInput(convId: string): QueuedInput | null {
+  const q = inputQueues.get(convId);
+  if (!q?.length) return null;
+  const head = q.shift()!;
+  if (!q.length) inputQueues.delete(convId);
+  return head;
+}
+
+/** 撤回一条(queuedId 省略 = 撤回最早一条)。返回剩余列表。 */
+export function removeQueuedInput(convId: string, queuedId?: string): QueuedInput[] {
+  const q = inputQueues.get(convId);
+  if (!q?.length) return [];
+  const idx = queuedId ? q.findIndex((x) => x.id === queuedId) : 0;
+  if (idx >= 0) q.splice(idx, 1);
+  if (!q.length) inputQueues.delete(convId);
+  return listQueuedInputs(convId);
+}
+
+export function clearQueuedInputs(convId: string): void {
+  inputQueues.delete(convId);
 }
 
 // ── Goal 修正队列:goal 循环运行中用户发的消息 ≠ 普通消息,是「方向修正」──
@@ -50,30 +111,36 @@ export function clearSteer(convId: string): void {
 //
 // 与 steer 缓冲的区别:steer = 轮内原地注入(引擎正在跑,打断当前 turn);
 // 修正队列 = 轮间注入(goal loop 每轮 dispatch 之前消费,作为下一轮的驱动)。
-// 只存最新一条(同 steer 的 latest-wins 语义):用户连发多条时,最后一条才是最终意图。
-const corrections = new Map<string, string>();
+// P1-2:多条修正按 FIFO 排队(不再 latest-wins 丢弃前面的修正)。
+const correctionQueues = new Map<string, string[]>();
 
-/** 用户在 goal 循环运行中发消息 → 入队(latest-wins)。 */
+/** 用户在 goal 循环运行中发消息 → 入队(FIFO)。 */
 export function pushCorrection(convId: string, text: string): void {
-  corrections.set(convId, text.trim());
+  const t = text.trim();
+  if (!t) return;
+  const q = correctionQueues.get(convId) ?? [];
+  q.push(t);
+  if (q.length > 20) q.splice(0, q.length - 20);
+  correctionQueues.set(convId, q);
 }
 
-/** goal loop 每轮 dispatch 前取走修正(取走即清除);无则返回 null。 */
+/** goal loop 每轮 dispatch 前取走最早一条修正(取走即清除);无则返回 null。 */
 export function pullCorrection(convId: string): string | null {
-  const t = corrections.get(convId);
-  if (t === undefined) return null;
-  corrections.delete(convId);
-  return t;
+  const q = correctionQueues.get(convId);
+  if (!q?.length) return null;
+  const head = q.shift()!;
+  if (!q.length) correctionQueues.delete(convId);
+  return head;
 }
 
 /** 监工评估前「偷看」修正但不消费(监工和 Worker 都要看到同一条)。 */
 export function peekCorrection(convId: string): string | null {
-  return corrections.get(convId) ?? null;
+  return correctionQueues.get(convId)?.[0] ?? null;
 }
 
 /** 会话删除/cancel 时清理,防 Map 无限累积。 */
 export function clearCorrection(convId: string): void {
-  corrections.delete(convId);
+  correctionQueues.delete(convId);
 }
 
 /**

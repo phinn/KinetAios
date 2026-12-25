@@ -13,6 +13,7 @@ const api: KinetAPI = {
   clearGoal: (id) => ipcRenderer.invoke('clear-goal', id),
   cancel: (id) => ipcRenderer.invoke('cancel', id),
   interrupt: (id, text) => ipcRenderer.invoke('interrupt', id, text),
+  dequeueInput: (id, queuedId) => ipcRenderer.invoke('dequeue-input', id, queuedId),
   listJobs: (convId) => ipcRenderer.invoke('job-list', convId),
   getJob: (id) => ipcRenderer.invoke('job-get', id),
   killJob: (id, reason) => ipcRenderer.invoke('job-kill', id, reason),
