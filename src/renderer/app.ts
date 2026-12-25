@@ -7208,6 +7208,13 @@ async function showSettings() {
         <div class="field"><label>${tr('settings.modelCaps')}</label></div>
         <div class="field-desc">${tr('settings.modelCaps.desc')}</div>
         <div class="field-desc" id="s-model-caps">${tr('common.loading')}</div>
+        <div class="field"><label>${tr('settings.otlp')}</label><label style="display:flex;align-items:center;gap:6px;font-weight:400"><input id="s-otlp-enabled" type="checkbox" ${s.otlp?.enabled ? 'checked' : ''} style="width:auto" />${tr('settings.otlp.enabled')}</label></div>
+        <div class="field"><label>${tr('settings.otlp.endpoint')}</label><input id="s-otlp-endpoint" type="text" value="${esc(s.otlp?.endpoint ?? '')}" placeholder="https://cloud.langfuse.com/api/public/otel/v1/traces" /></div>
+        <div class="field"><label>${tr('settings.otlp.auth')}</label><input id="s-otlp-auth" type="password" value="${esc(s.otlp?.authHeader ?? '')}" placeholder="Basic ... / Bearer ..." /></div>
+        <div class="field"><label>${tr('settings.otlp.sampleRate')}</label><select id="s-otlp-sample">
+          ${[['1', '100%'], ['0.5', '50%'], ['0.1', '10%'], ['0', '0%']].map(([v, l]) => `<option value="${v}" ${Number(s.otlp?.sampleRate ?? 1) === Number(v) ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></div>
+        <div class="field-desc">${tr('settings.otlp.desc')}</div>
       </div>
       </div><!-- /engine panel -->
 
@@ -8817,6 +8824,12 @@ function readSettingsForm(): AppSettings {
     embedApiKey: (document.getElementById('s-embed-key') as HTMLInputElement).value.trim(),
     embedModel: (document.getElementById('s-embed-model') as HTMLInputElement).value.trim() || 'embedding-3',
     budget: budgetCache,
+    otlp: {
+      enabled: Boolean((document.getElementById('s-otlp-enabled') as HTMLInputElement | null)?.checked),
+      endpoint: ((document.getElementById('s-otlp-endpoint') as HTMLInputElement | null)?.value ?? '').trim(),
+      authHeader: ((document.getElementById('s-otlp-auth') as HTMLInputElement | null)?.value ?? '').trim(),
+      sampleRate: Number((document.getElementById('s-otlp-sample') as HTMLSelectElement | null)?.value ?? 1),
+    },
     localMcpServer: {
       enabled: (document.getElementById('s-mcp-enabled') as HTMLInputElement).checked,
       port: Number((document.getElementById('s-mcp-port') as HTMLInputElement).value) || 18109,

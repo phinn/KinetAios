@@ -6,6 +6,8 @@ import { applyEvent, newTurn, rid } from '../shared/types';
 import { estTokenCount } from './AgentLoop';
 import * as store from './store';
 import { getSettings, snapshot } from './settings';
+import { drainApprovalWaits } from './approval-timing';
+import { exportTurnOtlp } from './otlp';
 import { t } from '../shared/i18n';
 import { currentProvider, embed, GLMError, supervisorComplete } from './glm';
 import { buildEngines, type Engine, loadRulesBlock, loadContextBlock } from './engines';
@@ -51,6 +53,16 @@ export interface TaskManagerEmitter {
   // 任务完成通知钩子:turn 真正结束(done/error)且非用户主动取消时调用。
   // 由 main.ts 实现系统通知(最小化/失焦时才发)。TaskManager 不关心窗口状态。
   notifyDone(conv: Conversation, kind: 'done' | 'error', wasCancelled: boolean): void;
+}
+
+// P1-1:一轮结束(turn 完成/失败)后,如开启 OTLP 导出则把该轮事件折成 span 发送;
+// 审批等待时长在 confirm() 中逐次记录,这里 drain 进 span 维度。任何失败都不得拖累主流程。
+function maybeExportOtlp(convId: string, turnId: string, engine: string): void {
+  try {
+    if (!getSettings().otlp?.enabled) return;
+    const approval = drainApprovalWaits(convId);
+    void exportTurnOtlp(convId, turnId, { approval, engine }).catch(() => {});
+  } catch { /* 遥测失败静默 */ }
 }
 
 export class TaskManager {
@@ -1370,6 +1382,7 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
           store.appendEvent(conv.id, t.id, { type: 'turn/meta', costUSD: t.costUSD, tokensIn: t.tokensIn ?? 0, tokensOut: t.tokensOut ?? 0, source: 'sum' });
         }
         store.appendEvent(conv.id, t.id, { type: 'assistant/message', text: t.answer || '' });
+        maybeExportOtlp(conv.id, t.id, conv.engine);
         break;
       case 'error':
         // ⚠️ 与 done 分支同权:失败 turn 也必须无条件落库。此前只有 done 才 saveTurn,
@@ -1379,6 +1392,7 @@ verdict 判定:产出没有实质进展、方向跑偏、质量达不到这位�
         store.saveTurn(conv.id, t);
         store.appendMessage('assistant', `⚠️ ${ev.message}`, conv.id);
         store.appendEvent(conv.id, t.id, { type: 'turn/error', message: ev.message });
+        maybeExportOtlp(conv.id, t.id, conv.engine);
         break;
     }
   }

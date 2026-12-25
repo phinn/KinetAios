@@ -36,6 +36,8 @@ const DEFAULTS: AppSettings = {
   embedApiKey: '',
   embedModel: 'embedding-3',
   budget: { enabled: false, perSessionLimit: 0, dailyLimit: 0 },
+  // P1-1:OTLP 导出默认关闭;开启后每轮结束把 span 推到 endpoint,失败落盘 spool 续传。
+  otlp: { enabled: false, endpoint: '', authHeader: '', sampleRate: 1 },
   maxTurns: 0,             // Direct 引擎单轮最大 ReAct 循环数(默认 0 = 无限)
   ollamaParallel: 1,       // Ollama 同模型最大在途请求数(默认 1=串行;对齐服务端 OLLAMA_NUM_PARALLEL 可放开并发)
   ollamaNumCtx: 32768,     // Ollama 每请求 num_ctx(KV cache = slot×num_ctx;调高并发时可能需调低,如 16384)

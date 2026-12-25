@@ -41,6 +41,8 @@ import { initJobManager, jobManager } from './JobManager';
 import { setTeamEventEmitter } from './team-events';
 import { getSettings, saveSettings, snapshot, balanceSnapshot } from './settings';
 import { reviewGuardian, shouldAutoApprove, agreeOf } from './guardian';
+import { recordApprovalWait } from './approval-timing';
+import { flushSpooledOtlp } from './otlp';
 import { classifyShellCommand, decideTrust, decideApproval, findToolStat, type ActionProfile } from './trust-dial';
 import { prefixMatches, checkApprovedPrefix, addApprovedPrefix } from './agent-policy';
 import { recordGuardianReview } from './store';
@@ -227,6 +229,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const ap = decideApproval({ mode: s.approval, action, verdict, ruleAction: meta?.ruleAction ?? 'none', stat });
   if (!ap.ask) return Promise.resolve(true);
   const id = `c${process.pid}_${confirmSeq++}`;
+  const confirmT0 = Date.now(); // P1-1:审批等待计时(等多久)
   const win = dashboardWin;
   if (!win || win.isDestroyed()) return Promise.resolve(false);
   // ── 动作时刻规则闸(2026-09 纠错闭环 ③)──
@@ -310,6 +313,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     const timer = setTimeout(() => {
       if (pendingConfirms.has(id)) {
         pendingConfirms.delete(id);
+        recordApprovalWait(meta?.convId, Date.now() - confirmT0);
         recordHuman('timeout');
         resolve(false);
         petOnConfirmsChanged();
@@ -317,6 +321,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     }, CONFIRM_TIMEOUT_MS);
     pendingConfirms.set(id, (approved, scope) => {
       clearTimeout(timer);
+      recordApprovalWait(meta?.convId, Date.now() - confirmT0);
       // 前缀白名单落账:本会话(内存)/ 总是允许(用户级文件)。
       if (approved && prefix) {
         if (scope === 'session_prefix') {
@@ -1744,6 +1749,8 @@ if (!gotLock) {
     startCronScheduler();
     createIpcDeps();
     registerIpcModules();
+    // P1-1:启动时续传上次失败落盘的 OTLP spool(仅开启导出时)
+    if (getSettings().otlp?.enabled) { void flushSpooledOtlp().catch(() => {}); }
     // 从 settings 加载 MCP 配置:禁用列表 → 自有 server → 外部扫描开关,再连所有 server。
     mcp.setDisabled(getSettings().disabledMcpServers ?? []); // 先同步禁用列表再连接,避免首轮把禁用 server 的工具带出去
     mcp.setAppServers(getSettings().mcpServers ?? []);

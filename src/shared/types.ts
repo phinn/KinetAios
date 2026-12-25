@@ -472,6 +472,17 @@ export interface UsageStats {
   tools: ToolUsageRow[];
 }
 
+// P1-1:OTLP 导出配置(可观测:发给 Langfuse / OpenTelemetry Collector)
+export interface OtlpSettings {
+  enabled: boolean;
+  /** 完整 traces 地址(如 https://cloud.langfuse.com/api/public/otel/v1/traces)或 collector 基址(自动补 /v1/traces) */
+  endpoint: string;
+  /** 可选 Authorization 头原文(Basic xxx / Bearer xxx) */
+  authHeader?: string;
+  /** 采样率 0..1 */
+  sampleRate: number;
+}
+
 export type AppSettings = {
   apiKey: string;
   baseURL: string;
@@ -511,6 +522,7 @@ export type AppSettings = {
   embedApiKey: string;     // '' = 复用主 apiKey
   embedModel: string;      // 'embedding-3' 等 OpenAI 兼容模型 id
   budget: BudgetAlert;     // 成本预算 / 熔断
+  otlp?: OtlpSettings;     // P1-1:OTLP/HTTP 导出(可观测)
   maxTurns: number;        // Direct 引擎单轮对话最大 ReAct 循环数(防 tool_call 死循环;0 = 无限)
   ollamaParallel: number;  // Ollama 同模型最大在途请求数(对齐服务端 OLLAMA_NUM_PARALLEL;1 = 串行,防 runner 复制)
   ollamaNumCtx: number;    // Ollama 每请求上下文窗口(KV cache 按 slot×num_ctx 预分配;0/缺省 = 32768)
