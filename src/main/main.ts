@@ -203,10 +203,10 @@ function shellTrustStat(): ReturnType<typeof findToolStat> {
 async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const s = getSettings();
   const raw = (meta?.rawCmd ?? cmd).trim();
-  // P2-4: 完全访问守卫的强制确认(forcePrompt)与高危命令(rm -rf / git push / mkfs 等)——
-  // 即使 approval=never / sandbox=fullAccess,以下所有自动放行快捷路径全部绕过,必须人工弹窗确认。
+  // P2-4: 强制确认只剩 forcePrompt(沙箱完全访问守卫自身的二次确认弹窗)。
+  // 2026-12:审批「自动」(approval=never) = 真正自动 —— 不再对高危命令强制弹窗、不再有 30 分钟回落,
+  // 否则用户选了「自动」仍被打断;需要高风险确认请用「高风险才问」档(onRequest,由 trust-dial 判定)。
   const forced = requiresForcedConfirm(raw || cmd, meta);
-  // 自动放行:仅 approval=never(高危命令/强制确认除外)。
   // P0-4:沙箱档位与审批策略解耦 —— sandbox=fullAccess 只代表 shell 不套沙箱,不再自动免确认
   // (否则「完全访问」会同时绕过内核沙箱与人工审批两道闸)。
   // / Auto-approve: approval=never only. Sandbox tier is decoupled from approval since P0-4.

@@ -494,9 +494,10 @@ export type AppSettings = {
   approval: ApprovalPolicy;
   sandbox: SandboxMode;
   /**
-   * OPT-3: 完全访问授权存证(由主进程 full-access-guard 独占维护,随设置落盘)。
-   * 作用:进程重启后校验授权是否仍在有效期内 —— 过期/缺失则自动回落安全档位,
+   * OPT-3: 沙箱完全访问授权存证(由主进程 full-access-guard 独占维护,随设置落盘)。
+   * 作用:进程重启后校验授权是否仍在有效期内 —— 过期/缺失则自动回落,
    * 仍有效则恢复倒计时与到期回落定时器。缺省/null = 无授权。
+   * 2026-12 起只管 sandbox='fullAccess';审批「自动」(approval='never')持久生效不占用存证。
    */
   fullAccessGrant?: { until: number; prevApproval: ApprovalPolicy; prevSandbox: SandboxMode } | null;
   planMode: boolean;

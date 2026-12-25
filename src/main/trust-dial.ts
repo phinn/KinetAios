@@ -197,7 +197,7 @@ export function formatTrustReport(profile: ActionProfile, verdict: TrustVerdict,
 // 纯函数,不碰 electron:main.confirm 把「策略命中 + 动作分类 + 历史遥测」传进来,拿到
 // { ask, why } 后再决定是否走 Guardian / 弹窗。规则(从硬到软):
 //   - 策略 deny/ask 命中 → 问(deny 在 shell.run 已被拦下,这里只是兜底);
-//   - never → 不问(全放行,由 P2-4 的生物识别与高危二次确认兜底);
+//   - never → 不问(真·全放行:不再有 TTL/二次确认/高危强制弹窗,自动档持久生效);
 //   - read → 不问;
 //   - always → 问;
 //   - irreversible / system → 问(除 never 外的所有档位都不自动放行);

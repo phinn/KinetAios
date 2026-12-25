@@ -295,6 +295,8 @@ function applyI18nDOM(): void {
   document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach((el) => { el.setAttribute('aria-label', t(lang, el.dataset.i18nAria!)); });
   // 模式按钮的 title 跟随当前模式(不是静态 key),applyI18nDOM 会重写 title,这里补回去。
   syncSidebarModeBtn();
+  // 审批 pill 文案/菜单也跟随语言与当前档位重刷(标签不再带 data-i18n,避免被重置成默认档)
+  syncApprovalPill();
 }
 
 // ---------- bootstrap ----------
@@ -6886,38 +6888,107 @@ function applyScrollAnchor(): void {
 // Show floating arrow when user scrolls up; click to jump to bottom.
 // Guard: 防止 reload 后重复创建 Observer(内存泄漏)
 let scrollBottomInited = false;
-// ── approval 档位常驻指示(WorkBuddy 对齐)──
-// 输入框旁 pill:always=橙点「确认」/ never=绿点「自动」。点击即切,立即保存。
-// 常驻可见解决「 approval 藏在设置页且不知道当前是哪档」;任务中途也能一键切换。
-// Approval pill: persistent indicator + one-click toggle, saved immediately.
+// ── approval 档位常驻指示 + 下拉菜单 ──
+// 输入框旁 pill:显示当前档位(always=橙点「确认」/ never=绿点「自动」…),点击展开五档菜单直接选,
+// 不再「点一次跳一个状态」。选中即保存;自动档(never)持久生效,不再二次确认/定时回落。
+// Approval pill: persistent indicator + dropdown menu (pick a tier directly), saved immediately.
+const APPROVAL_TIERS: ApprovalPolicy[] = ['always', 'untrusted', 'onFailure', 'onRequest', 'never'];
 let approvalCurrent: ApprovalPolicy = 'always';
+let approvalMenuBound = false;
+
+function approvalModeLabel(p: ApprovalPolicy): string {
+  return tr(`approval.pill.${p}`);
+}
+
+/** 展开/收起审批档位菜单(供 pill 点击与外部 Esc 复用) */
+function closeApprovalMenu(): void {
+  const menu = document.getElementById('approval-menu');
+  const pill = document.getElementById('approval-pill');
+  if (menu && !menu.hidden) menu.hidden = true;
+  pill?.setAttribute('aria-expanded', 'false');
+}
+
+async function selectApprovalMode(next: ApprovalPolicy): Promise<void> {
+  if (next === approvalCurrent) return;
+  try {
+    const cur = await api.getSettings();
+    await api.saveSettings({ ...cur, approval: next });
+    // 以主进程回读为准:保存被拒/其它窗口改写时不显示假状态
+    const saved = await api.getSettings();
+    approvalCurrent = saved.approval;
+    syncApprovalPill();
+    if (saved.approval === next) uxToast.info(tr('approval.pill.switched', { mode: approvalModeLabel(next) }));
+    else uxToast.warn(tr('approval.pill.rejected'));
+  } catch {
+    uxToast.warn(tr('approval.pill.rejected'));
+    syncApprovalPill();
+  }
+}
+
 function initApprovalPill(policy: ApprovalPolicy): void {
   approvalCurrent = policy;
   syncApprovalPill();
   const pill = document.getElementById('approval-pill');
-  pill?.addEventListener('click', async () => {
-    // 五档循环(严 → 松):每次确认 → 不可信才问 → 异常才问 → 高风险才问 → 全部放行
-    const ORDER: ApprovalPolicy[] = ['always', 'untrusted', 'onFailure', 'onRequest', 'never'];
-    const next: ApprovalPolicy = ORDER[(ORDER.indexOf(approvalCurrent) + 1) % ORDER.length];
-    try {
-      const cur = await api.getSettings();
-      await api.saveSettings({ ...cur, approval: next });
-      approvalCurrent = next;
+  const menu = document.getElementById('approval-menu');
+  if (!pill || !menu || approvalMenuBound) return;
+  approvalMenuBound = true;
+  pill.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) {
       syncApprovalPill();
-      uxToast.info(tr('approval.pill.switched', { mode: approvalModeLabel(next) }));
-    } catch { /* 保存失败保持原档 */ }
+      menu.hidden = false;
+      pill.setAttribute('aria-expanded', 'true');
+      menu.querySelector<HTMLButtonElement>('.ap-item[aria-checked="true"]')?.focus();
+    } else {
+      closeApprovalMenu();
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const item = (e.target as HTMLElement).closest<HTMLButtonElement>('.ap-item');
+    if (!item) return;
+    const next = item.dataset.mode as ApprovalPolicy;
+    closeApprovalMenu();
+    void selectApprovalMode(next);
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('.ap-item')];
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === 'ArrowDown') { e.preventDefault(); items[(idx + 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); items[(idx - 1 + items.length) % items.length]?.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeApprovalMenu(); pill.focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); items[0]?.focus(); }
+    else if (e.key === 'End') { e.preventDefault(); items[items.length - 1]?.focus(); }
+  });
+  // 点外部 / Esc 收起
+  document.addEventListener('click', (e) => {
+    if (menu.hidden) return;
+    const wrap = document.getElementById('approval-wrap');
+    if (wrap && !wrap.contains(e.target as Node)) closeApprovalMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menu.hidden) closeApprovalMenu();
   });
 }
-function approvalModeLabel(p: ApprovalPolicy): string {
-  return tr(`approval.pill.${p}`);
-}
+
 function syncApprovalPill(): void {
   const pill = document.getElementById('approval-pill');
-  if (!pill) return;
-  pill.dataset.mode = approvalCurrent;
-  const label = pill.querySelector('.ap-label');
-  if (label) label.textContent = approvalModeLabel(approvalCurrent);
-  pill.title = tr('approval.pill.title');
+  const menu = document.getElementById('approval-menu');
+  if (pill) {
+    pill.dataset.mode = approvalCurrent;
+    const label = pill.querySelector('.ap-label');
+    if (label) label.textContent = approvalModeLabel(approvalCurrent);
+    pill.title = tr('approval.pill.title');
+  }
+  if (menu) {
+    menu.innerHTML = APPROVAL_TIERS.map((p) => {
+      const on = p === approvalCurrent;
+      return `<button type="button" class="ap-item" role="menuitemradio" aria-checked="${on}" data-mode="${p}"${on ? ' tabindex="0"' : ' tabindex="-1"'}>` +
+        `<span class="ap-dot" data-mode="${p}"></span>` +
+        `<span class="ap-item-text"><span class="ap-item-label">${esc(approvalModeLabel(p))}</span>` +
+        `<span class="ap-item-desc">${esc(tr(`approval.desc.${p}`))}</span></span>` +
+        `<span class="ap-item-check" aria-hidden="true">${on ? svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>') : ''}</span></button>`;
+    }).join('');
+  }
   // 设置页 select 若已渲染,双向同步
   const sel = document.getElementById('s-approval') as HTMLSelectElement | null;
   if (sel) sel.value = approvalCurrent;

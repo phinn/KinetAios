@@ -1,16 +1,19 @@
-// P2-4: 完全访问守卫(approval='never' / sandbox='fullAccess')。
-// 三个保证:
-//   1) 打开危险档位要过二次确认:系统生物识别(macOS Touch ID)优先;不可用(Windows/Linux/无硬件)时
-//      回退到显式确认弹窗(主进程注入的强制 confirm,绕不过自动放行);用户拒绝 → 该档位保留旧值;
-//   2) 授权有效期 FULL_ACCESS_TTL_MS(默认 30 分钟),到期自动回落到开启前的安全档位
-//      (approval → 上一档/onRequest;sandbox → workspaceWrite),避免「开了一次永远全放行」;
-//   3) 高危命令(rm -rf / git push --force / mkfs / 写设备节点 … 复用 trust-dial 的 SHELL_DESTRUCTIVE)
-//      即使 approval=never / sandbox=fullAccess 也强制人工确认(requiresForcedConfirm → main.ts confirm)。
+// P2-4: 完全访问守卫(沙箱档位 sandbox='fullAccess')。
+// 2026-12 调整:审批档位「自动」(approval='never')不再走本守卫 —— 用户明确选了「自动」就应当
+// 持久生效、不再二次确认、不再 30 分钟自动回落、也不再对高危命令强制弹窗(否则「自动」与
+// 「高风险才问」没有区别,用户选了自动仍被打断)。自动档的语义由 trust-dial.decideApproval 直接
+// 返回 ask:false 兜底。
+//
+// 本守卫现在只负责沙箱的「完全访问」(shell 脱离 Seatbelt/内核隔离),仍然保留三个保证:
+//   1) 打开 fullAccess 要过二次确认:系统生物识别(macOS Touch ID)优先;不可用(Windows/Linux/无硬件)时
+//      回退到显式确认弹窗(主进程注入的强制 confirm,绕不过自动放行);用户拒绝 → 沙箱保留旧值;
+//   2) 授权有效期 FULL_ACCESS_TTL_MS(默认 30 分钟),到期自动回落到开启前的沙箱档位
+//      (通常 workspaceWrite),避免「开了一次永远不套沙箱」;
+//   3) forcePrompt(守卫自身的二次确认弹窗)在 confirm 里绕过一切自动放行(含 approval=never)。
 // 时钟/定时器/确认函数均可注入,便于单测。
 
 import type { AppSettings } from '../shared/types';
 import { biometricAvailable, promptBiometric } from './biometric';
-import { isDestructiveShellCommand } from './trust-dial';
 
 /** 危险档位授权有效期:到期自动回落(可通过 KINET_FULL_ACCESS_TTL_MS 覆盖,测试/现场调优用) */
 export function fullAccessTtlMs(): number {
@@ -19,7 +22,8 @@ export function fullAccessTtlMs(): number {
 }
 export const FULL_ACCESS_TTL_MS = 30 * 60_000;
 
-export type FullAccessScope = 'approval' | 'sandbox';
+/** 需要二次确认 + 定时回落的范围:只剩沙箱完全访问。 */
+export type FullAccessScope = 'sandbox';
 
 export interface FullAccessState {
   until: number;
@@ -79,20 +83,18 @@ export async function requestPrivilegeConfirm(reason: string): Promise<boolean> 
   try { return await fallbackConfirmImpl(reason); } catch { return false; }
 }
 
-/** 本次保存相对旧设置新打开的危险档位(已处于危险档位不算切换)。 */
+/** 本次保存相对旧设置新打开的危险档位(已处于危险档位不算切换)。审批「自动」已不必确认。 */
 export function dangerousSwitches(prev: Pick<AppSettings, 'approval' | 'sandbox'>, next: Pick<AppSettings, 'approval' | 'sandbox'>): FullAccessScope[] {
   const out: FullAccessScope[] = [];
-  if (next.approval === 'never' && prev.approval !== 'never') out.push('approval');
   if (next.sandbox === 'fullAccess' && prev.sandbox !== 'fullAccess') out.push('sandbox');
   return out;
 }
 
 export function privilegeReason(scopes: FullAccessScope[]): string {
   const bits: string[] = [];
-  if (scopes.includes('approval')) bits.push('审批策略切换为「从不询问」—— 所有命令将自动放行');
   if (scopes.includes('sandbox')) bits.push('沙箱切换为「完全访问」—— shell 不再受文件系统/网络隔离');
   const mins = Math.round(fullAccessTtlMs() / 60_000);
-  return `确认开启完全访问权限:\n${bits.join('\n')}\n\n授权 ${mins} 分钟后自动回落;期间高危命令(rm -rf / git push / mkfs 等)仍会强制询问。`;
+  return `确认开启完全访问权限:\n${bits.join('\n')}\n\n授权 ${mins} 分钟后自动回落。`;
 }
 
 export interface GuardDeps {
@@ -113,8 +115,8 @@ export interface GuardResult {
 }
 
 /**
- * 保存设置前的守门:切到危险档位需二次确认;拒绝则这些档位保留旧值(其余字段照常保存);
- * 通过则登记有效期并启动到期回落定时器。
+ * 保存设置前的守门:沙箱切到 fullAccess 需二次确认;拒绝则沙箱保留旧值(其余字段照常保存);
+ * 通过则登记有效期并启动到期回落定时器。审批档位(含 approval='never')直接保存,不弹确认。
  */
 export async function guardSettingsSave(
   prev: AppSettings,
@@ -123,8 +125,8 @@ export async function guardSettingsSave(
 ): Promise<GuardResult> {
   const scopes = dangerousSwitches(prev, next);
   if (!scopes.length) {
-    // 没有新开关危险档位:若当前已全部退出危险档位 → 撤销旧的到期回落
-    if (next.approval !== 'never' && next.sandbox !== 'fullAccess') clearFullAccessExpiry(deps);
+    // 没有新开关危险档位:若当前已退出危险档位 → 撤销旧的到期回落
+    if (next.sandbox !== 'fullAccess') clearFullAccessExpiry(deps);
     // OPT-3: 渲染层表单不带 fullAccessGrant —— 由守卫重新写回(活跃授权续期存证;无授权则清空)
     const settingsKeep: AppSettings = { ...next, fullAccessGrant: grantOf(state) };
     return { settings: settingsKeep, granted: [], blocked: [] };
@@ -135,10 +137,9 @@ export async function guardSettingsSave(
   if (!ok) {
     for (const sc of scopes) {
       blocked.push(sc);
-      if (sc === 'approval') settings.approval = prev.approval === 'never' ? 'onRequest' : prev.approval;
       if (sc === 'sandbox') settings.sandbox = prev.sandbox === 'fullAccess' ? 'workspaceWrite' : prev.sandbox;
     }
-    // 被拒但仍可能已有别的活跃授权(例如之前已批 approval=never,这次只拒了 sandbox)→ 保留原存证
+    // 被拒但仍可能已有别的活跃授权 → 保留原存证
     settings.fullAccessGrant = grantOf(state);
     return { settings, granted: [], blocked };
   }
@@ -147,7 +148,7 @@ export async function guardSettingsSave(
   state = {
     until: now + ttl,
     scope: scopes,
-    prevApproval: prev.approval === 'never' ? 'onRequest' : prev.approval,
+    prevApproval: prev.approval,
     prevSandbox: prev.sandbox === 'fullAccess' ? 'workspaceWrite' : prev.sandbox,
   };
   if (timer) {
@@ -174,19 +175,13 @@ export function clearFullAccessExpiry(deps?: { clearTimer?: (t: NodeJS.Timeout) 
   state = null;
 }
 
-/** 到期回落:把仍在危险档位的字段改回开启前的安全值(无内存态时回退到落盘存证里的开启前档位)。 */
+/** 到期回落:把仍处于 fullAccess 的沙箱改回开启前的档位;审批档位不动(自动档持久生效)。 */
 export function revertFullAccess(settings: AppSettings): { settings: AppSettings; changed: boolean; scopes: FullAccessScope[] } {
   const g = settings.fullAccessGrant ?? null;
-  const storedPrevApproval = g?.prevApproval ?? null;
   const storedPrevSandbox = g?.prevSandbox ?? null;
-  const prevApproval = state?.prevApproval ?? (storedPrevApproval && storedPrevApproval !== 'never' ? storedPrevApproval : 'onRequest');
   const prevSandbox = state?.prevSandbox ?? (storedPrevSandbox && storedPrevSandbox !== 'fullAccess' ? storedPrevSandbox : 'workspaceWrite');
   const next: AppSettings = { ...settings };
   const scopes: FullAccessScope[] = [];
-  if (next.approval === 'never') {
-    next.approval = prevApproval === 'never' ? 'onRequest' : prevApproval;
-    scopes.push('approval');
-  }
   if (next.sandbox === 'fullAccess') {
     next.sandbox = prevSandbox === 'fullAccess' ? 'workspaceWrite' : prevSandbox;
     scopes.push('sandbox');
@@ -213,10 +208,10 @@ export interface BootReconcileResult {
 
 /**
  * OPT-3: 进程启动时的授权校验。修「重启即洗白」:此前 until 只在内存,重启后
- * approval='never' 仍留在磁盘设置里,却没有定时器/校验 → 永久全放行。
- * 规则:
- *  - 设置里没有危险档位 → 清掉遗留存证;
- *  - 有危险档位但无存证 / 存证已过期 → 回落到存证里的开启前档位(缺省 onRequest / workspaceWrite);
+ * sandbox='fullAccess' 仍留在磁盘设置里,却没有定时器/校验 → 永久不套沙箱。
+ * 规则(只针对 sandbox='fullAccess'):
+ *  - 沙箱不是 fullAccess → 清掉遗留存证(审批自动档不需要存证);
+ *  - 是 fullAccess 但无存证 / 存证已过期 → 回落到存证里的开启前档位(缺省 workspaceWrite);
  *  - 存证仍有效 → 恢复内存态并按剩余时间续上到期定时器(上限一个完整 TTL,防时钟回拨)。
  */
 export function reconcileFullAccessOnBoot(
@@ -225,7 +220,6 @@ export function reconcileFullAccessOnBoot(
 ): BootReconcileResult {
   const now = (opts.now ?? nowFn)();
   const dangerous: FullAccessScope[] = [];
-  if (settings.approval === 'never') dangerous.push('approval');
   if (settings.sandbox === 'fullAccess') dangerous.push('sandbox');
   const next: AppSettings = { ...settings };
   if (!dangerous.length) {
@@ -236,10 +230,8 @@ export function reconcileFullAccessOnBoot(
   const g = settings.fullAccessGrant ?? null;
   const ttl = fullAccessTtlMs();
   if (!g || !Number.isFinite(g.until) || g.until <= now) {
-    const prevApproval = g?.prevApproval && g.prevApproval !== 'never' ? g.prevApproval : 'onRequest';
     const prevSandbox = g?.prevSandbox && g.prevSandbox !== 'fullAccess' ? g.prevSandbox : 'workspaceWrite';
     const scopes: FullAccessScope[] = [];
-    if (next.approval === 'never') { next.approval = prevApproval; scopes.push('approval'); }
     if (next.sandbox === 'fullAccess') { next.sandbox = prevSandbox; scopes.push('sandbox'); }
     next.fullAccessGrant = null;
     return { settings: next, changed: true, scopes, expired: true, resumed: false };
@@ -248,14 +240,14 @@ export function reconcileFullAccessOnBoot(
   state = {
     until,
     scope: dangerous,
-    prevApproval: g.prevApproval === 'never' ? 'onRequest' : g.prevApproval,
+    prevApproval: g.prevApproval,
     prevSandbox: g.prevSandbox === 'fullAccess' ? 'workspaceWrite' : g.prevSandbox,
   };
   if (timer) {
     (opts.clearTimer ?? clearTimeout)(timer);
     timer = null;
   }
-  const schedule = opts.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const schedule = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   timer = schedule(() => {
     timer = null;
     const h = expireHandler;
@@ -267,14 +259,12 @@ export function reconcileFullAccessOnBoot(
 }
 
 /**
- * 高危命令是否必须强制人工确认(即使 approval=never / sandbox=fullAccess):
- * - meta.forcePrompt(守卫自身的二次确认弹窗)→ 强制;
- * - shell / 沙箱重跑来源:命中 trust-dial SHELL_DESTRUCTIVE(rm -rf / git push / mkfs / sudo …)→ 强制;
- * - 其它非 shell 来源不在此判定(它们本来按系统级高风险处理)。
+ * 必须强制人工确认(绕过一切自动放行,包括 approval=never)的情况:
+ * 只剩 meta.forcePrompt —— 守卫自身的二次确认弹窗(开启沙箱完全访问)。
+ * 2026-12 起,shell 破坏性命令(rm -rf/git push/mkfs/sudo…)不再在「自动」档强制弹窗:
+ * 用户明确选择「自动」即全部自动执行;需要在高风险命令前确认请用「高风险才问」档
+ * (trust-dial.decideApproval 会把 irreversible/system 动作判为 ask)。
  */
-export function requiresForcedConfirm(rawCmd: string, meta?: { source?: string; forcePrompt?: boolean }): boolean {
-  if (meta?.forcePrompt === true) return true;
-  const source = meta?.source;
-  if (source && source !== 'shell' && source !== 'sandbox') return false;
-  return isDestructiveShellCommand(rawCmd);
+export function requiresForcedConfirm(_rawCmd: string, meta?: { source?: string; forcePrompt?: boolean }): boolean {
+  return meta?.forcePrompt === true;
 }

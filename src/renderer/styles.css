@@ -2908,6 +2908,36 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
 .approval-pill .ap-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); transition: background var(--dur-fast) var(--ease-out); }
 .approval-pill[data-mode='always'] .ap-dot { background: #e8a13a; box-shadow: 0 0 5px rgba(232,161,58,.5); }  /* 每次确认=琥珀 */
 .approval-pill[data-mode='never']  .ap-dot { background: #4cb782; box-shadow: 0 0 5px rgba(76,183,130,.5); }  /* 自动放行=绿 */
+
+/* 审批档位下拉菜单(2026-12:替代「点一次跳一档」的循环切换) */
+.approval-wrap { position: relative; display: inline-flex; flex-shrink: 0; }
+.approval-pill .ap-caret { font-size: 10px; line-height: 1; color: var(--text-faint); margin-left: 1px; transition: transform var(--dur-fast) var(--ease-out); }
+.approval-pill[aria-expanded='true'] { color: var(--text); background: var(--surface-chip-soft, rgba(255,255,255,.06)); }
+.approval-pill[aria-expanded='true'] .ap-caret { transform: rotate(180deg); }
+.approval-menu {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 10060;
+  width: 272px; max-width: calc(100vw - 32px);
+  background: var(--bg-elev); border: 1px solid var(--border-soft); border-radius: var(--r-lg);
+  padding: 5px; box-shadow: var(--shadow-lg, 0 12px 40px rgba(0,0,0,.4));
+  animation: ctx-pop var(--dur-fast) var(--ease-out);
+}
+.approval-menu[hidden] { display: none; }
+.ap-item {
+  display: flex; align-items: flex-start; gap: 9px; width: 100%;
+  padding: 8px 9px; border-radius: var(--r-md); background: transparent; border: none;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+.ap-item:hover, .ap-item:focus-visible { background: color-mix(in srgb, var(--accent) 12%, transparent); outline: none; }
+.ap-item[aria-checked='true'] { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ap-item .ap-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); margin-top: 5px; flex-shrink: 0; }
+.ap-item .ap-dot[data-mode='always'] { background: #e8a13a; box-shadow: 0 0 5px rgba(232,161,58,.5); }
+.ap-item .ap-dot[data-mode='never'] { background: #4cb782; box-shadow: 0 0 5px rgba(76,183,130,.5); }
+.ap-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.ap-item-label { font-size: var(--fs-md); font-weight: 600; line-height: 1.25; }
+.ap-item-desc { font-size: var(--fs-sm); color: var(--text-dim); line-height: 1.45; white-space: normal; }
+.ap-item-check { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--accent); margin-top: 1px; }
+.ap-item-check svg { width: 13px; height: 13px; }
 /* 工具胶囊:纯图标,紧凑排列 */
 .composer-bar .tool {
   position: relative; /* 供 listening::after 麦克风脉冲环定位 / anchor for listening::after mic pulse ring */

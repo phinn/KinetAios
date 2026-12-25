@@ -137,8 +137,9 @@ export function register(): void {
   });
   ipcMain.handle('save-settings', async (_e, s: AppSettings) => {
     const old = getSettings();
-    // P2-4: 完全访问守卫 —— 切到 approval='never' / sandbox='fullAccess' 需二次确认(系统生物识别优先,
-    // 不可用时回退强制确认弹窗);拒绝 → 该档位保留旧值(其余字段照常保存);通过 → 授权到期自动回落。
+    // P2-4: 完全访问守卫 —— 只剩 sandbox='fullAccess' 需二次确认(系统生物识别优先,
+    // 不可用时回退强制确认弹窗);拒绝 → 沙箱保留旧值(其余字段照常保存);通过 → 到期自动回落。
+    // 审批「自动」(approval='never')直接保存、持久生效,不再弹二次确认也不自动回落。
     const guard = require('../full-access-guard') as typeof import('../full-access-guard');
     const guarded = await guard.guardSettingsSave(old, s, {
       confirm: (reason) => guard.requestPrivilegeConfirm(reason),
@@ -156,7 +157,7 @@ export function register(): void {
     s.goalFailover5hPct = Math.min(100, Math.max(50, Math.floor(norm(s.goalFailover5hPct, 100))));
     saveSettings(s);
     if (guarded.blocked.length) {
-      const names = guarded.blocked.map((x) => (x === 'approval' ? '审批策略' : '沙箱')).join(' / ');
+      const names = guarded.blocked.map(() => '沙箱').join(' / ');
       deps.safeSend(deps.dashboardWin(), 'full-access-blocked', {
         settings: s,
         scopes: guarded.blocked,
