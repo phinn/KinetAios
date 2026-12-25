@@ -24,6 +24,7 @@ import {
 } from './team-meta';
 import { collectTeamDeliverables, formatDeliverablesSummary } from './team-deliverables';
 import { teamWorktreesSummary } from './team-worktree';
+import { buildStageHandoff } from './team-handoff';
 
 /** workflow 执行所需环境(engines.ts 的 workflowJobFactory 注册/提供) */
 export interface WorkflowJobEnv {
@@ -322,11 +323,23 @@ export async function runWorkflowWorker(
       for (const dl of depLabels) {
         for (const [n, a] of Object.entries(answersByLabel.get(dl) ?? {})) prev.set(`${dl}/${n}`, a);
       }
+      // 团队进化 5:跨阶段结构化交接(成员产出含角色/状态 + 黑板交付物序号),与 workflow_run 口径一致
+      const handoffText = depLabels.map((dl) => buildStageHandoff({
+        teamId: payload.teamId,
+        stageLabel: dl,
+        members: (stages.find((s) => s.label === dl)?.members ?? []).map((m) => {
+          const a = answersByLabel.get(dl)?.[m.name];
+          return { name: m.name, role: roleOf(m.name), status: a ? ('done' as const) : ('failed' as const), answer: a };
+        }),
+        nextMembers: stage.members.map((m) => m.name),
+      })).filter(Boolean).join('\n\n');
+      const baseMessage = buildStagePrompt(stage.members.map((m) => m.prompt).join('\n---\n'), prev, stage.members) +
+        (handoffText ? `\n\n${handoffText}` : '');
 
       // job 信号 → runOpts.signal 桥接(kill job = abort 所有 member)
       const res = await runMembersParallel({
         members: stage.members.map((m) => memberOf(m.name)),
-        message: buildStagePrompt(stage.members.map((m) => m.prompt).join('\n---\n'), prev, stage.members),
+        message: baseMessage,
         runOpts: { ...runOpts, signal },
       });
 
@@ -343,7 +356,7 @@ export async function runWorkflowWorker(
           onEvent({ type: 'status', note: `[workflow] 阶段「${stage.label}」重试失败成员: ${plan.join(',')}` });
           const res2 = await runMembersParallel({
             members: stage.members.filter((m) => plan.includes(m.name)).map((m) => memberOf(m.name)),
-            message: buildStagePrompt(`${stage.members.map((m) => m.prompt).join('\n---\n')}\n\n(上一次执行失败,请重试并力求完成)`, prev, stage.members),
+            message: baseMessage + '\n\n(上一次执行失败,请重试并力求完成)',
             runOpts: { ...runOpts, signal },
           });
           for (const n of plan) {

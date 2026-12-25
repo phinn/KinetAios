@@ -14,6 +14,7 @@ import { registerTeamMeta, closeTeamMeta, getTeamMeta, getTeamStats, teamBudgetS
 import { cleanupTeamWorktrees, teamWorktreesSummary } from './team-worktree';
 import { normalizeReview, collectReviewVerdicts, reviewDecision, buildRevisionPrompt, buildReReviewPrompt, type StageReview } from './team-review';
 import { collectTeamDeliverables } from './team-deliverables';
+import { buildStageHandoff } from './team-handoff';
 import crypto from 'node:crypto';
 
 // 原子写:同目录 tmp 文件 + rename 替换。直接 writeFileSync 覆盖在写一半崩溃/断电时会留下
@@ -246,6 +247,9 @@ export interface ToolCtx {
   // P2:AgentTeams 调度。给定 teamId + memberNames + message,实现方负责跑每个 member 并把结果串成文本。
   // broadcast 时返回多成员拼接结果;send 单成员时返回该成员结果。
   teamRun?: (a: { teamId: string; memberNames: string[]; message: string }) => Promise<{ text: string; answers: Map<string, string> }>;
+  // 团队进化 5:成员间提问(team_ask)的宿主转发。teams.ts runMember 注入:校验目标成员、限次数(每次执行 3 次)、
+  // 禁止嵌套提问(被问的成员不能再 team_ask),把目标成员的回答作为工具结果返回。不传 = 当前上下文不支持提问。
+  teamAsk?: (a: { teamId: string; from: string; to: string; question: string }) => Promise<string>;
   signal?: AbortSignal;
   convId?: string;
   // 当前 turn id:层间压缩(dag-executor)等拿不到 conv.turns 的场景用来给 spill 存证挂轮次。
@@ -986,6 +990,89 @@ export function buildBlackboardReadTool(teamId: string): Tool {
         return `黑板: ${s.notes} 条; 缓存文件 ${s.cachedFiles} 个; 缓存命中 ${s.cacheHits} 次(命中=省了一次重复读)`;
       }
       return board.renderDigest();
+    },
+  } as Tool;
+}
+
+/**
+ * 黑板受控写工具(团队进化 5):成员以「自己的成员名」向共享黑板追加 note / artifact。
+ * 受控点:
+ * - from 一律取 ctx.memberName(不接受参数指定作者)→ 不能冒充他人;
+ * - 黑板只追加(Blackboard.writeNote 无修改/删除接口)→ 不能改他人内容;
+ * - 同作者+同标题+同正文去重;正文上限 20000 字符(黑板单条上限,超长直接拒绝而不是静默截断);
+ * - 仅成员工具包发放(memberTools 且有 teamId),主 agent 与普通子 agent 不持有。
+ */
+export function buildBlackboardWriteTool(teamId: string): Tool {
+  return {
+    name: 'kinet_bb_write',
+    description:
+      '向本团队共享黑板追加一条笔记(kind=note,中间发现/约定)或交付物(kind=artifact,可交付的最终产物)。\n' +
+      '只能以你自己的成员名追加;黑板只追加,不能修改或覆盖其他成员已写的内容(同作者同标题重写请换标题或补充说明)。\n' +
+      '你的最终结论会自动沉淀为交付物,只有需要补充中间信息或额外产物时才调用本工具。title 简短主题(≤120 字符), body 正文(≤20000 字符)。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '条目标题(简短主题,如 "SSO 接口约定")' },
+        body: { type: 'string', description: '正文(≤20000 字符)' },
+        kind: { type: 'string', enum: ['note', 'artifact'], description: 'note=笔记(默认); artifact=交付物' },
+      },
+      required: ['title', 'body'],
+    },
+    async run(args, ctx) {
+      const board = getBoard(teamId);
+      if (!board) return '(黑板不存在:该 team 未启用共享黑板)';
+      const from = String(ctx.memberName ?? '').trim();
+      if (!from) return '当前上下文没有成员身份,拒绝写黑板(只有团队成员可以写)';
+      const title = String(args.title ?? '').trim();
+      const body = String(args.body ?? '').trim();
+      const kind: 'note' | 'artifact' = args.kind === 'artifact' ? 'artifact' : 'note';
+      if (!title) return '缺少 title';
+      if (!body) return '缺少 body';
+      if (title.length > 120) return `title 过长(${title.length} 字符,上限 120)`;
+      if (body.length > 20_000) return `body 过长(${body.length} 字符,上限 20000),请精简或分多条写入`;
+      const before = board.listNotes().length;
+      const note = board.writeNote(from, title, body, kind);
+      const notes = board.listNotes();
+      const idx = notes.indexOf(note);
+      if (notes.length === before) {
+        return `(黑板已有完全相同的条目 [${idx}] ${note.title} by ${note.from},未重复写入)`;
+      }
+      return `✅ 已写入黑板 [${idx}] ${kind === 'artifact' ? '📦' : '📝'} ${note.title} (by ${from}, ${kind}, ${body.length} 字符)`;
+    },
+  } as Tool;
+}
+
+/** 成员间提问工具工厂(团队进化 5):team_ask — 宿主转发到目标成员并等待其回答 */
+export function buildTeamAskTool(teamId: string): Tool {
+  return {
+    name: 'team_ask',
+    description:
+      '向团队内另一位成员提问并等待其回答(同步)。当需要对方专业意见、确认接口/依赖、补充上下文或交接细节时使用;\n' +
+      '对方的回答作为工具结果返回给你,同时会沉淀到共享黑板。不要寒暄或问已有公开信息,一次把问题问清楚。\n' +
+      '限制:每次成员执行最多提问 3 次;被问的成员不能再向你或他人提问(无嵌套);不能向自己提问。',
+    parameters: {
+      type: 'object',
+      properties: {
+        member: { type: 'string', description: '要提问的团队成员名(team 成员名,不是角色名)' },
+        question: { type: 'string', description: '问题内容(≤2000 字符,说清背景与需要的答案形式)' },
+      },
+      required: ['member', 'question'],
+    },
+    async run(args, ctx) {
+      const to = String(args.member ?? '').trim();
+      const question = String(args.question ?? '').trim();
+      const from = String(ctx.memberName ?? '').trim();
+      if (!from) return '当前上下文没有成员身份,不能提问';
+      if (!to) return '缺少 member(目标成员名)';
+      if (!question) return '缺少 question';
+      if (question.length > 2000) return `question 过长(${question.length} 字符,上限 2000),请精简`;
+      if (to === from) return '不能向自己提问:请直接基于已有信息判断';
+      if (!ctx.teamAsk) {
+        // ctx.teamAsk 缺失有两种情况:不在成员执行上下文,或当前成员不允许提问(被问的成员)
+        return `当前成员上下文不支持提问(你可能是被其他成员提问的一方,不能再向外提问)。若需他人意见,请在汇报中写明建议由主 agent 转问 ${to}。`;
+      }
+      const answer = await ctx.teamAsk({ teamId, from, to, question });
+      return answer;
     },
   } as Tool;
 }
@@ -3094,12 +3181,18 @@ const workflowRun: Tool = {
       for (const m of stage.members) m.status = 'running';
       emitState();
 
-      // 上一阶段汇总(阶段 0 无)。失败的成员回答是错误文本,原样传递让下一阶段知情。
+      // 团队进化 5:跨阶段结构化交接(成员产出含角色/状态 + 黑板交付物序号 + 交接约定),替代原文拼接
       const carry = i > 0
-        ? '\n\n---\n# 上一阶段产出(只读参考)\n' + stageDefs[i - 1].members!.map((m) => {
-            const a = results[i - 1].answers.get(String(m.name));
-            return `### ${m.name}\n${a || '(无回答)'}`;
-          }).join('\n\n')
+        ? '\n\n' + buildStageHandoff({
+            teamId,
+            stageLabel: state.stages[i - 1].label,
+            members: (stageDefs[i - 1].members ?? []).map((m) => {
+              const name = String(m.name ?? '');
+              const a = results[i - 1]?.answers.get(name);
+              return { name, role: roster.find((r) => r.member_id === name)?.role ?? '', status: a ? ('done' as const) : ('failed' as const), answer: a };
+            }),
+            nextMembers: stage.members.map((m) => m.name),
+          })
         : '';
       let res: { text: string; answers: Map<string, string> };
       try {
@@ -4762,8 +4855,14 @@ export function readOnlyTools(bbCtx?: { teamId?: string }): Tool[] {
 // - dev:writable=true 时追加 write_file / edit_file / shell —— 仅在独立 worktree(team-worktree.ts)
 //   且 sandbox=workspaceWrite 下传入;非 git 仓库无法隔离时 writable=false → 退回只读(输出补丁)。
 // 所有工具包都不含 dispatch_agent / team_* / assemble_team / workflow_* / spawn_* —— 成员不能递归组队。
-export function memberTools(opts: { teamId?: string; toolkit?: RoleToolkit; writable?: boolean } = {}): Tool[] {
+// 团队进化 5:成员协作工具(黑板受控写 + 成员间提问)。所有工具包都带(只要有 teamId);
+// ask=false(被其他成员 team_ask 转问的成员)不给 team_ask,防嵌套提问递归烧 token。
+export function memberTools(opts: { teamId?: string; toolkit?: RoleToolkit; writable?: boolean; ask?: boolean } = {}): Tool[] {
   const base = readOnlyTools({ teamId: opts.teamId });
+  if (opts.teamId) {
+    base.push(buildBlackboardWriteTool(opts.teamId));
+    if (opts.ask !== false) base.push(buildTeamAskTool(opts.teamId));
+  }
   if (opts.toolkit === 'visual') {
     return [
       ...base,

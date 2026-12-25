@@ -59,6 +59,8 @@ export interface MemberRunOpts {
   onTeamEvent?: (memberName: string, ev: TeamEvent) => void;
   /** OPT-14: 结算事件(subagent)透传给主循环事件流 → 持久化 + OTLP subagent 指标 */
   onEvent?: (e: AgentEvent) => void;
+  /** 团队进化 5:是否允许本成员用 team_ask 向其他成员提问(默认 true;被转问的成员传 false 防嵌套递归) */
+  allowAsk?: boolean;
 }
 
 /**
@@ -147,38 +149,88 @@ export async function runMember(opts: {
     guard.observe(e); // 记账 token/$/工具调用,超预算 → abort(不受是否有 UI 回调影响)
     if (e.type === 'error') { memberErrors.push(e.message); if (e.kind === 'maxTurns') hitMaxTurns = true; }
     else if (e.type === 'done' && e.reason === 'maxTurns') hitMaxTurns = true;
+    // 用量记账与工具存证不依赖 UI 回调:workflow-job / 后台执行等没有 onTeamEvent 的路径同样要记真实 token/$。
+    if (e.type === 'cost') {
+      // 真实用量记账:API 返回的 token(此前 return 处用 content.length 字符数冒充,口径虚高 ~3-4 倍)
+      tokensIn += e.tokensIn ?? 0;
+      tokensOut += e.tokensOut ?? Math.max(0, (e.tokens ?? 0) - (e.tokensIn ?? 0));
+      cacheRead += e.cacheRead ?? 0;
+      memberUsd += e.usd;
+    } else if (e.type === 'tool') {
+      // 同步入 conv_events(考古面板可回放);失败不拖垮执行。
+      try { store.appendEvent(convId, 'team', { type: 'team/tool', member: member.name, name: e.name, args: e.args.slice(0, 4000), result: e.result.slice(0, 4000), durationMs: e.durationMs }); } catch { /* 存证失败不拖垮 */ }
+    }
     if (!onTeamEvent) return;
     if (e.type === 'token') onTeamEvent(member.name, { type: 'memberToken', memberName: member.name, text: e.text });
     else if (e.type === 'tool') {
       // args/result 全量透传:成员卡片可见「调了什么工具、参数、拿到什么」。
       // Full args/result passthrough — the member card shows what each member is actually doing.
       onTeamEvent(member.name, { type: 'memberTool', memberName: member.name, toolName: e.name, toolResult: e.result, toolArgs: e.args, durationMs: e.durationMs });
-      // 同步入 conv_events(考古面板可回放);teamId 冗余进 member 字段,失败不拖垮执行。
-      // Also persisted into the conv event stream for forensics; best-effort, never breaks the run.
-      try { store.appendEvent(convId, 'team', { type: 'team/tool', member: member.name, name: e.name, args: e.args.slice(0, 4000), result: e.result.slice(0, 4000), durationMs: e.durationMs }); } catch { /* 存证失败不拖垮 */ }
     }
     else if (e.type === 'cost') {
-      // 真实用量记账:API 返回的 token(此前 return 处用 content.length 字符数冒充,口径虚高 ~3-4 倍)
-      tokensIn += e.tokensIn ?? 0;
-      tokensOut += e.tokensOut ?? Math.max(0, (e.tokens ?? 0) - (e.tokensIn ?? 0));
-      cacheRead += e.cacheRead ?? 0;
-      memberUsd += e.usd;
       onTeamEvent(member.name, { type: 'memberCost', memberName: member.name, usd: e.usd, tokens: e.tokens, tokensIn: e.tokensIn, tokensOut: e.tokensOut });
     }
   };
 
   const teamId = opts.runOpts.teamId;
+  // 团队进化 5:成员协作工具。
+  // - 黑板受控写 kinet_bb_write:from 强制取 ctx.memberName(不能冒充他人),黑板只追加(不能改他人内容)。
+  // - 成员间提问 team_ask:宿主转发到目标成员(runMember,allowAsk=false 防嵌套递归),每次成员执行最多 3 次。
+  const MAX_MEMBER_ASKS = 3;
+  const allowAsk = runOpts.allowAsk !== false;
+  let askUsed = 0;
+  const ctxTeamAsk = (teamId && allowAsk)
+    ? async ({ teamId: tid, from, to, question }: { teamId: string; from: string; to: string; question: string }): Promise<string> => {
+        if (tid !== teamId) return '只能向本团队的成员提问';
+        if (askUsed >= MAX_MEMBER_ASKS) {
+          return `已达到本次成员执行的提问上限(${MAX_MEMBER_ASKS} 次),请基于已有信息自行完成,并在汇报中写明遗留问题。`;
+        }
+        const stop = teamBudgetStopReason(teamId);
+        if (stop) return `团队预算已耗尽,已停止,无法提问(${stop})`;
+        const target = store.loadTeamMember(teamId, to);
+        if (!target) {
+          const names = store.listTeamMembers(teamId).map((m) => m.name).join(', ');
+          return `成员不存在: ${to}。本团队成员: ${names || '(无)'}`;
+        }
+        askUsed++;
+        try {
+          const asked = await runMember({
+            member: target,
+            userMessage: `# 来自成员 ${from} 的提问\n${question}\n\n请直接、简明地回答该问题(不需要重复团队总体任务);不确定就说不确定。`,
+            runOpts: { ...runOpts, allowAsk: false },
+          });
+          // 被问成员的回答持久化进它自己的 history(后续 team_send/阶段执行可续上下文),并回填 last_*
+          try {
+            store.upsertTeamMember({
+              ...target,
+              history: JSON.stringify(asked.newHistory),
+              last_message: question.slice(0, 500),
+              last_result: asked.answer.slice(0, 2000),
+              status: 'idle',
+              updated_at: Date.now(),
+            });
+          } catch { /* 持久化失败不影响本次回答 */ }
+          return asked.answer.trim() || `(${to} 未给出回答)`;
+        } catch (e) {
+          return `向 ${to} 提问失败: ${(e as Error)?.message ?? e}`;
+        }
+      }
+    : undefined;
   // 团队进化 3:按角色工具包发放工具(dev 可写 worktree 内文件;visual 加浏览器/截图;其余只读)
-  const tools = memberTools({ teamId, toolkit, writable });
+  // 团队进化 5:团队上下文额外带 kinet_bb_write + team_ask(被转问成员 allowAsk=false → 不带 team_ask)
+  const tools = memberTools({ teamId, toolkit, writable, ask: allowAsk });
   // 团队进化 1:role 命中角色库 → 追加该角色的专业提示词与交付物格式;自定义职责文本保持原样
   const roleAddon = rolePromptAddon(member.role, cwd);
+  const collabNote = teamId
+    ? '\n\n# 团队协作\n- 共享黑板(kinet_bb_read list/read 查看):可用 kinet_bb_write 以你的成员名追加笔记(note)或交付物(artifact);黑板只追加,不能改其他成员的内容。\n- 可用 team_ask(member, question) 向团队内其他成员提问(每次执行最多 3 次),对方回答会直接返回给你。\n- 不要尝试调用 dispatch/组队/合回等主 agent 专属工具。'
+    : '';
   let out: ChatMsg[];
   let answer = '';
   try {
     out = await runAgentLoop({
       provider,
       tools,
-      systemPrompt: SUBAGENT_PROMPT + roleAddon + workspaceNote + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
+      systemPrompt: SUBAGENT_PROMPT + roleAddon + workspaceNote + collabNote + (teamId ? `\n\n${getBoard(teamId)?.renderDigest() ?? ''}\n(黑板会在其他成员产出后更新,需要时用 kinet_bb_read 刷新)` : ''),
       snapshot: snap,
       userInput: memberPrompt,
       history,
@@ -189,6 +241,7 @@ export async function runMember(opts: {
         crossProjectMemory: opts.runOpts.crossProjectMemory,
         memberName: member.name,
         teamId,
+        ...(ctxTeamAsk ? { teamAsk: ctxTeamAsk } : {}),
         // 可写成员强制 workspaceWrite:write_file/edit_file 只能落在 worktree 内;shell 也在 worktree cwd 执行
         ...(writable ? { sandbox: 'workspaceWrite' as const } : {}),
       },
