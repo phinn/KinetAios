@@ -40,6 +40,9 @@ import { setTaskManager } from './main-instance';
 import { initJobManager, jobManager } from './JobManager';
 import { setTeamEventEmitter } from './team-events';
 import { getSettings, saveSettings, snapshot, balanceSnapshot } from './settings';
+import { reviewGuardian, shouldAutoApprove, agreeOf } from './guardian';
+import { classifyShellCommand } from './trust-dial';
+import { recordGuardianReview } from './store';
 import { setPrivacyConfirm } from './privacy-gate';
 import { t, type Lang } from '../shared/i18n';
 import { currentProvider } from './glm';
@@ -55,7 +58,7 @@ import { withSelfHidden } from './computer-use';
 import { VoiceChat } from './VoiceChat';
 import { getWeComBridge, setTaskManagerForWeCom } from './wecom';
 import { getFeishuBridge, setTaskManagerForFeishu } from './feishu';
-import type { AgentEvent, AppSettings, BudgetAlert, ConfigSnapshot, Conversation, ContextMode, CustomTool, EngineKind, GitActionKind, GitActionResult, GitChange, GitCommit, GitDiffResult, GitSnapshot, Pipeline, PromptTemplate, RuleConfig, Turn, ChatMsg, VoiceChatEventPayload } from '../shared/types';
+import type { AgentEvent, AppSettings, BudgetAlert, ConfigSnapshot, Conversation, ContextMode, CustomTool, EngineKind, GitActionKind, GitActionResult, GitChange, GitCommit, GitDiffResult, GitSnapshot, Pipeline, PromptTemplate, RuleConfig, Turn, ChatMsg, VoiceChatEventPayload, ConfirmMeta, ConfirmScope, GuardianSuggestionInfo } from '../shared/types';
 import { convTitle } from '../shared/types';
 
 const execFileAsync = promisify(execFile);
@@ -142,7 +145,8 @@ let voiceChatRef: VoiceChat | null = null; // P0: 供 before-quit 清理 WebSock
 let quitting = false;
 
 // MARK: shell-confirm bridge (main asks the dashboard window; user answers in a modal)
-const pendingConfirms = new Map<string, (approved: boolean) => void>();
+// resolver 可带 scope(一次 / 本会话 / 前缀白名单,见 ConfirmScope):P0-2 起弹窗按粒度回执。
+const pendingConfirms = new Map<string, (approved: boolean, scope?: ConfirmScope) => void>();
 // 隐私闸独立 pending 表:值带 timer(超时 auto-deny 用)+ resolver。
 const pendingPrivacyConfirms = new Map<string, { fn: (approved: boolean) => void; timer: NodeJS.Timeout }>();
 let privacySeq = 0;
@@ -178,7 +182,7 @@ function privacyConfirm(msg: string): Promise<boolean> {
   });
 }
 
-function confirm(cmd: string): Promise<boolean> {
+async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const s = getSettings();
   // 自动放行:approval=never 或 sandbox=fullAccess(完全访问 = 信任一切操作,与 CLI 引擎 bypassPermissions 对齐)。
   // / Auto-approve: approval=never OR sandbox=fullAccess (matches CLI engines' bypassPermissions).
@@ -195,17 +199,74 @@ function confirm(cmd: string): Promise<boolean> {
   const rulesNote = hitRules.length
     ? hitRules.map((r) => `⚠️ 铁律: ${r.content}${r.strikes > 0 ? `(犯过 ${r.strikes} 次)` : ''}`).join('\n')
     : null;
-  win.webContents.send('confirm-request', { id, cmd, rulesNote });
+  // ── Guardian 审查(P0-1)──
+  // shadow:与人工弹窗并行,只记录「Guardian 会怎么判 × 人实际怎么选」,绝不改变结果、不拖慢弹窗;
+  // semiAuto:先问 Guardian(最多 6s),低风险 + 高置信 approve 才自动放行一次;其余落回人工,
+  //           并把 Guardian 的建议附在弹窗里供参考。
+  const gmode = s.guardianMode ?? 'shadow';
+  const gInput = {
+    cmd,
+    cwd: meta?.cwd,
+    policy: meta?.ruleAction && meta.ruleAction !== 'none' ? { action: meta.ruleAction, reason: meta?.ruleReason } : undefined,
+    rulesNote,
+  };
+  let shadowP: ReturnType<typeof reviewGuardian> | null = null;
+  let pre: Awaited<ReturnType<typeof reviewGuardian>> | null = null;
+  let guardianInfo: GuardianSuggestionInfo | undefined;
+  if (gmode === 'semiAuto') {
+    pre = await reviewGuardian(gInput, { mode: 'semiAuto' });
+    const auto = shouldAutoApprove(pre.decision, {
+      policyAction: meta?.ruleAction ?? 'none',
+      actionClass: classifyShellCommand(cmd).action,
+    });
+    if (auto.ok && pre.decision) {
+      recordGuardianReview({
+        convId: null, cmd, cwd: meta?.cwd, mode: 'semiAuto',
+        verdict: pre.decision.verdict, risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason,
+        model: pre.model, ms: pre.ms, tokensIn: pre.tokensIn, tokensOut: pre.tokensOut, costUSD: pre.costUSD,
+        human: 'auto', agrees: null,
+      });
+      const notice = { cmd: cmd.slice(0, 200), risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason };
+      safeSend(dashboardWin, 'guardian-auto', notice);
+      return Promise.resolve(true);
+    }
+    if (pre.decision) {
+      guardianInfo = { verdict: pre.decision.verdict, risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason, blocked: auto.why };
+    }
+  } else if (gmode === 'shadow') {
+    shadowP = reviewGuardian(gInput, { mode: 'shadow' });
+  }
+  win.webContents.send('confirm-request', { id, cmd, rulesNote, ...(guardianInfo ? { guardian: guardianInfo } : {}) });
   return new Promise((resolve) => {
+    let recorded = false;
+    // 人工决定到达后落一条对照记录(影子/半自动共用;一次确认只写一行)。
+    const recordHuman = (human: string) => {
+      if (recorded) return;
+      recorded = true;
+      const mode = shadowP ? 'shadow' : pre ? 'semiAuto' : '';
+      if (!mode) return;
+      const write = (r: Awaited<ReturnType<typeof reviewGuardian>>) => recordGuardianReview({
+        convId: null, cmd, cwd: meta?.cwd, mode,
+        verdict: r.decision?.verdict ?? null, risk: r.decision?.risk ?? null, confidence: r.decision?.confidence ?? null,
+        reason: r.decision?.reason || r.error || null,
+        model: r.model, ms: r.ms, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUSD: r.costUSD,
+        human, agrees: agreeOf(r.decision, human),
+      });
+      if (shadowP) void shadowP.then(write);
+      else if (pre) write(pre);
+    };
     // 超时自动 deny + 清理 / Auto-deny + cleanup on timeout
     const timer = setTimeout(() => {
       if (pendingConfirms.has(id)) {
         pendingConfirms.delete(id);
+        recordHuman('timeout');
         resolve(false);
+        petOnConfirmsChanged();
       }
     }, CONFIRM_TIMEOUT_MS);
-    pendingConfirms.set(id, (approved) => {
+    pendingConfirms.set(id, (approved, scope) => {
       clearTimeout(timer);
+      recordHuman(scope === 'timeout' ? 'timeout' : scope === 'session' ? 'allow_session' : scope === 'session_prefix' ? 'allow_prefix_session' : scope === 'always_prefix' ? 'allow_prefix_always' : approved ? 'allow' : 'deny');
       resolve(approved);
       petOnConfirmsChanged(); // 用户已回应 → 清「待确认」气泡 / answered → clear the bubble
     });

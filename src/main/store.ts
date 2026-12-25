@@ -184,6 +184,15 @@ export function initStore(): void {
       kind TEXT NOT NULL, ref TEXT, ok INTEGER NOT NULL,
       detail TEXT, at REAL);
     CREATE INDEX IF NOT EXISTS idx_intent_evidence_intent ON intent_evidence(intent_id, at);
+    -- Guardian 审查记录(2026-12):每条本会弹窗的命令由便宜模型审一次,人工决定后回填对照。
+    -- 影子模式只写不改行为;半自动模式据此统计一致率,人工没点头前永远只是记录。
+    CREATE TABLE IF NOT EXISTS guardian_reviews(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conv_id TEXT, ts REAL NOT NULL, cmd TEXT NOT NULL, cwd TEXT, mode TEXT NOT NULL,
+      verdict TEXT, risk TEXT, confidence REAL, reason TEXT,
+      model TEXT, ms INTEGER, tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL,
+      human TEXT NOT NULL, agrees INTEGER);
+    CREATE INDEX IF NOT EXISTS idx_guardian_ts ON guardian_reviews(ts);
   `);
   // 老库补列:契约断言(2026-11)。hasColumn 先查后 ALTER,重跑不报错。
   if (!hasColumn('intents', 'assertions'))
@@ -996,6 +1005,92 @@ export function appendEvent(convId: string, turnId: string, ev: ConvEvent): void
     JSON.stringify(ev),
     Date.now(),
   );
+}
+
+// ── Guardian 审查记录(2026-12)──
+// 写入点两处:半自动自动放行(human='auto')与人工弹窗回执(human=allow*/deny/timeout)。
+// 影子模式的结果在人工决定到达后才落库(一次调用只写一行),所以这里不需要 UPDATE。
+const GUARDIAN_REVIEW_CAP = 2000; // 只留最近 2000 条:审查记录是统计/抽检用,不是审计账本
+
+export function recordGuardianReview(r: {
+  convId?: string | null;
+  cmd: string;
+  cwd?: string | null;
+  mode: string;
+  verdict?: string | null;
+  risk?: string | null;
+  confidence?: number | null;
+  reason?: string | null;
+  model?: string | null;
+  ms?: number | null;
+  tokensIn?: number | null;
+  tokensOut?: number | null;
+  costUSD?: number | null;
+  human: string;
+  agrees: number | null;
+}): void {
+  try {
+    stmt(
+      `INSERT INTO guardian_reviews(conv_id, ts, cmd, cwd, mode, verdict, risk, confidence, reason, model, ms, tokens_in, tokens_out, cost_usd, human, agrees)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);`,
+    ).run(
+      r.convId ?? null,
+      Date.now(),
+      String(r.cmd ?? '').slice(0, 4000),
+      r.cwd ?? null,
+      r.mode,
+      r.verdict ?? null,
+      r.risk ?? null,
+      r.confidence ?? null,
+      r.reason ? String(r.reason).slice(0, 500) : null,
+      r.model ?? null,
+      r.ms ?? null,
+      r.tokensIn ?? null,
+      r.tokensOut ?? null,
+      r.costUSD ?? null,
+      r.human,
+      r.agrees,
+    );
+    db.exec(`DELETE FROM guardian_reviews WHERE id NOT IN (SELECT id FROM guardian_reviews ORDER BY id DESC LIMIT ${GUARDIAN_REVIEW_CAP});`);
+  } catch (e) {
+    console.warn('[store] recordGuardianReview failed:', (e as Error)?.message ?? e);
+  }
+}
+
+export function guardianStats(recentLimit = 12): import('../shared/types').GuardianStatsInfo {
+  const empty: import('../shared/types').GuardianStatsInfo = {
+    total: 0, compared: 0, agreed: 0, agreeRate: null, shadowTotal: 0, semiAutoTotal: 0, autoApproved: 0, recent: [],
+  };
+  try {
+    const total = Number((stmt('SELECT COUNT(*) AS n FROM guardian_reviews;').get() as { n: number }).n);
+    const compared = Number((stmt('SELECT COUNT(*) AS n FROM guardian_reviews WHERE agrees IS NOT NULL;').get() as { n: number }).n);
+    const agreed = Number((stmt('SELECT COUNT(*) AS n FROM guardian_reviews WHERE agrees = 1;').get() as { n: number }).n);
+    const byMode = (mode: string) => Number((stmt('SELECT COUNT(*) AS n FROM guardian_reviews WHERE mode=?;').get(mode) as { n: number }).n);
+    const autoApproved = Number((stmt("SELECT COUNT(*) AS n FROM guardian_reviews WHERE human='auto';").get() as { n: number }).n);
+    const rows = stmt(
+      `SELECT id, ts, cmd, cwd, mode, verdict, risk, confidence, reason, model, ms, tokens_in, tokens_out, cost_usd, human, agrees
+       FROM guardian_reviews ORDER BY id DESC LIMIT ?;`,
+    ).all(Math.max(1, Math.min(100, recentLimit))) as Array<Record<string, unknown>>;
+    return {
+      total,
+      compared,
+      agreed,
+      agreeRate: compared > 0 ? agreed / compared : null,
+      shadowTotal: byMode('shadow'),
+      semiAutoTotal: byMode('semiAuto'),
+      autoApproved,
+      recent: rows.map((x) => ({
+        id: Number(x.id), ts: Number(x.ts), cmd: String(x.cmd ?? ''), cwd: (x.cwd as string | null) ?? null,
+        mode: String(x.mode ?? ''), verdict: (x.verdict as string | null) ?? null, risk: (x.risk as string | null) ?? null,
+        confidence: x.confidence == null ? null : Number(x.confidence), reason: (x.reason as string | null) ?? null,
+        model: (x.model as string | null) ?? null, ms: x.ms == null ? null : Number(x.ms),
+        tokensIn: x.tokens_in == null ? null : Number(x.tokens_in), tokensOut: x.tokens_out == null ? null : Number(x.tokens_out),
+        costUSD: x.cost_usd == null ? null : Number(x.cost_usd), human: String(x.human ?? ''), agrees: x.agrees == null ? null : Number(x.agrees),
+      })),
+    };
+  } catch {
+    return empty;
+  }
 }
 
 /** 事件行(已解析):conv_events 的对外形状。 */

@@ -76,7 +76,7 @@ import * as store from './store';
 import { getSettings, snapshot } from './settings';
 import { privacyGate } from './privacy-gate';
 import { takeSnapshot } from './snapshots';
-import type { ChatMsg, ConfigSnapshot, SandboxMode } from '../shared/types';
+import type { ChatMsg, ConfigSnapshot, SandboxMode, ConfirmMeta } from '../shared/types';
 import { checkAgentPolicy } from './agent-policy';
 import { compactHistory } from './AgentLoop';
 import { closeBoard, ensureBoard, getBoard } from './blackboard';
@@ -203,7 +203,8 @@ export interface ToolCtx {
   memberName?: string;
   /** 所属团队 id(team/workflow 成员运行时注入;驱动黑板读工具注入与探查缓存) */
   teamId?: string;
-  confirm: (cmd: string) => Promise<boolean>;
+  // meta 带「为什么问」:agent.policy 命中 / cwd / 来源,供 Guardian 审查、前缀白名单与弹窗展示(P0-1/P0-2)。
+  confirm: (cmd: string, meta?: ConfirmMeta) => Promise<boolean>;
   // ask_user 决策卡回调:agent 需要用户拍板时弹出结构化选项卡,阻塞等用户答案。
   // / ask_user callback: pops the structured decision card and blocks until the user answers.
   ask?: (a: {
@@ -519,7 +520,9 @@ const shell: Tool = {
       return `🚫 已被 agent.policy.json 拦截 — ${pv.reason ?? '命中 deny 规则'}(规则文件: ${pv.source})`;
     }
     const finalCmd = enforceBackgroundOpen(cmd);
-    const ok = await ctx.confirm(pv.action === 'ask' ? `⚠️ 策略要求确认(${pv.reason ?? '命中 ask 规则'}):\n${finalCmd}` : finalCmd);
+    const ok = await ctx.confirm(pv.action === 'ask' ? `⚠️ 策略要求确认(${pv.reason ?? '命中 ask 规则'}):\n${finalCmd}` : finalCmd, {
+      cwd: ctx.cwd, ruleAction: pv.action, ruleReason: pv.reason, ruleSource: pv.source, source: 'shell',
+    });
     if (!ok) return `❌ 用户拒绝执行: ${finalCmd}`;
     // 焦点守卫:命令若抢了前台(启动 app/panel/simctl 等),执行完自动把前台还给用户
     // 长任务豁免:xcodebuild/burst/boot 等待/系统安装类命令天然 300s+,120s 硬杀会制造

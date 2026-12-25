@@ -273,6 +273,12 @@ const api: KinetAPI = {
     ipcRenderer.removeAllListeners('confirm-request');
     ipcRenderer.on('confirm-request', (_e: IpcRendererEvent, req) => cb(req));
   },
+  // Guardian 半自动放行通知(主进程自动放行了一条 shell 命令 → renderer toast)
+  onGuardianNotice: (cb) => {
+    ipcRenderer.removeAllListeners('guardian-auto');
+    ipcRenderer.on('guardian-auto', (_e: IpcRendererEvent, n) => cb(n));
+  },
+  getGuardianStats: () => ipcRenderer.invoke('guardian-stats'),
   onAskRequest: (cb) => {
     ipcRenderer.removeAllListeners('ask-request');
     ipcRenderer.on('ask-request', (_e: IpcRendererEvent, req) => cb(req));
@@ -294,7 +300,7 @@ const api: KinetAPI = {
     ipcRenderer.removeAllListeners('voice-chat-event');
     ipcRenderer.on('voice-chat-event', (_e: IpcRendererEvent, ev) => cb(ev));
   },
-  confirmResponse: (id, approved) => ipcRenderer.send('confirm-response', { id, approved }),
+  confirmResponse: (id, approved, scope) => ipcRenderer.send('confirm-response', { id, approved, scope }),
   // 隐私闸回执走独立通道(独立 pending 表,不受 confirm 链的 sessionApproved 旁路影响)
   confirmResponse2: (id, approved) => ipcRenderer.send('privacy-confirm-response', { id, approved }),
   // P2: 撤销 Computer Use 会话级授权

@@ -28,6 +28,70 @@ export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | '
 // (never/onFailure/onRequest/untrusted) — none of those need the multi-agent machinery, add when needed.
 export type ApprovalPolicy = 'always' | 'never';
 
+// ── 确认桥的附属信息(2026-12)──
+// 工具调用 ctx.confirm 时把「为什么问」带给主进程:Guardian 影子审查、前缀白名单、弹窗展示都要用。
+// ruleAction: agent.policy.json / 内置规则对这条命令的判定('deny' 不会走到 confirm,只可能是 ask/allow/none)。
+export interface ConfirmMeta {
+  cwd?: string;
+  ruleAction?: 'deny' | 'ask' | 'allow' | 'none';
+  ruleReason?: string;
+  ruleSource?: string;
+  source?: 'shell' | 'wait_for' | 'computer-use' | 'other';
+}
+// 用户在确认弹窗里的选择粒度:一次 / 本会话不再问(整会话) / 本会话允许该命令前缀 / 总是允许该前缀。
+// 'timeout' 仅用于 Guardian 记录(弹窗 5 分钟无响应自动拒绝),不会从 renderer 传来。
+export type ConfirmScope = 'once' | 'session' | 'session_prefix' | 'always_prefix' | 'timeout';
+// Guardian 审查模式:off 关闭 / shadow 影子(只记录不改行为) / semiAuto 半自动(低风险高置信自动放行一次)。
+export type GuardianMode = 'off' | 'shadow' | 'semiAuto';
+// 半自动放行后推给 renderer 的提示(让用户知道哪条命令被 Guardian 放行了)。
+export interface GuardianNotice {
+  cmd: string;
+  risk: string;
+  confidence: number;
+  reason: string;
+}
+// 弹窗里展示的 Guardian 建议(semiAuto 模式未达自动放行门槛时附上,供人参考)。
+export interface GuardianSuggestionInfo {
+  verdict: string;
+  risk: string;
+  confidence: number;
+  reason: string;
+  /** 未自动放行的原因(shouldAutoApprove 的 why) */
+  blocked?: string;
+}
+// Guardian 审查记录(store.guardian_reviews 一行;统计面板与抽检用)。
+export interface GuardianReviewInfo {
+  id: number;
+  ts: number;
+  cmd: string;
+  cwd?: string | null;
+  mode: string;
+  verdict: string | null;
+  risk: string | null;
+  confidence: number | null;
+  reason?: string | null;
+  model?: string | null;
+  ms?: number | null;
+  tokensIn?: number | null;
+  tokensOut?: number | null;
+  costUSD?: number | null;
+  /** 人工决定:allow / allow_session / allow_prefix_session / allow_prefix_always / deny / timeout / auto */
+  human: string;
+  /** 1 = 一致, 0 = 不一致, null = 不计入对照(abstain / 超时 / 无结论) */
+  agrees: number | null;
+}
+export interface GuardianStatsInfo {
+  total: number;
+  compared: number;
+  agreed: number;
+  /** 0..1;compared=0 时为 null */
+  agreeRate: number | null;
+  shadowTotal: number;
+  semiAutoTotal: number;
+  autoApproved: number;
+  recent: GuardianReviewInfo[];
+}
+
 // 内置引擎种类。插件引擎(Plugin SDK v3)用 `plugin:<name>` 前缀,不在此穷举。
 // Builtin engine kinds. Plugin engines use the `plugin:<name>` prefix (Plugin SDK v3).
 export type BuiltinEngineKind = 'direct' | 'directV2' | 'directV3' | 'directV4' | 'directV5' | 'claudeCode' | 'codex';
@@ -358,6 +422,10 @@ export type AppSettings = {
   approval: ApprovalPolicy;
   sandbox: SandboxMode;
   planMode: boolean;
+  /** Guardian 审查模式(2026-12):off 关闭 / shadow 影子只记录 / semiAuto 低风险高置信自动放行一次。默认 shadow。 */
+  guardianMode?: GuardianMode;
+  /** Guardian 用的模型(空 = 走 summarize 路由 / 会话默认模型) */
+  guardianModel?: string;
   // Claude Code + Codex shell out to locally-installed CLIs. Off by default — turn on only after
   // installing the CLI, else the engine just errors "找不到 CLI". Direct never needs this.
   defaultEngine: EngineKind; // 新会话默认引擎(direct / directV2 / claudeCode / codex)
@@ -1425,7 +1493,11 @@ export interface KinetAPI {
   onConversationRemoved(cb: (convId: string) => void): void;
   // 系统通知点击 → 主进程要求聚焦并切换到对应会话(notifyOnDone 链路)
   onFocusConversation(cb: (convId: string) => void): void;
-  onConfirmRequest(cb: (req: { id: string; cmd: string; rulesNote?: string }) => void): void;
+  onConfirmRequest(cb: (req: { id: string; cmd: string; rulesNote?: string; guardian?: GuardianSuggestionInfo }) => void): void;
+  /** Guardian 半自动放行通知(主进程自动放行了一条命令时推给 renderer 做 toast)。 */
+  onGuardianNotice(cb: (n: GuardianNotice) => void): void;
+  /** Guardian 审查统计(设置页 Guardian 区块)。 */
+  getGuardianStats(): Promise<GuardianStatsInfo>;
   // ask_user 决策卡:agent 需要用户拍板时 main 推卡片,renderer 回选中项
   onAskRequest(cb: (req: { id: string; question: string; options: { label: string; description?: string }[]; multiSelect: boolean }) => void): void;
   askResponse(id: string, answer: string): void;
@@ -1434,7 +1506,7 @@ export interface KinetAPI {
   // 隐私闸独立弹窗:与 shell confirm 分离,不受「不再询问」/approval 短路影响。
   onPrivacyRequest(cb: (req: { id: string; msg: string }) => void): void;
   onRemoteAgentEvent(cb: (ev: RemoteAgentEvent) => void): void;
-  confirmResponse(id: string, approved: boolean): void;
+  confirmResponse(id: string, approved: boolean, scope?: ConfirmScope): void;
   // 隐私闸独立回执通道(privacy-confirm-response)
   confirmResponse2(id: string, approved: boolean): void;
   // P2: 撤销 Computer Use 会话级授权(返回撤销的会话数;不传 convId = 撤全部)

@@ -384,12 +384,18 @@ export function register(): void {
     }
   });
 
-  ipcMain.on('confirm-response', (_e, { id, approved }: { id: string; approved: boolean }) => {
+  ipcMain.on('confirm-response', (_e, { id, approved, scope }: { id: string; approved: boolean; scope?: import('../../shared/types').ConfirmScope }) => {
     const resolve = deps.pendingConfirms.get(id);
     if (resolve) {
-      resolve(approved);
+      resolve(approved, scope);
       deps.pendingConfirms.delete(id);
     }
+  });
+
+  // Guardian 审查统计(设置页 Guardian 区块:已记录 / 已对照 / 一致率 / 最近抽检)
+  ipcMain.handle('guardian-stats', () => {
+    const { guardianStats } = require('../store') as typeof import('../store');
+    return guardianStats();
   });
 
   // ask_user 决策卡回执:renderer 提交/取消后唤醒阻塞中的 agent(与 confirm-response 同构)

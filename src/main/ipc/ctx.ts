@@ -13,10 +13,10 @@ export interface IpcDeps {
   tray(): Tray | null;
   voiceChatRef(): VoiceChat | null;
   setVoiceChatRef(v: VoiceChat | null): void;
-  pendingConfirms: Map<string, (approved: boolean) => void>;
+  pendingConfirms: Map<string, (approved: boolean, scope?: import('../../shared/types').ConfirmScope) => void>;
   pendingAsks: Map<string, (answer: string) => void>;
   pendingPrivacyConfirms: Map<string, { fn: (approved: boolean) => void; timer: NodeJS.Timeout }>;
-  confirm(cmd: string): Promise<boolean>;
+  confirm(cmd: string, meta?: import('../../shared/types').ConfirmMeta): Promise<boolean>;
   drainConfirms(): void;
   safeSend(win: BrowserWindow | null, channel: string, data: unknown): void;
   IPC_TURNS_CHAR_LIMIT: number;

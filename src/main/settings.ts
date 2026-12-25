@@ -15,6 +15,9 @@ const DEFAULTS: AppSettings = {
   approval: 'always',
   sandbox: 'workspaceWrite',
   planMode: false,
+  // Guardian 审查(P0-1):default shadow = 只记录不改行为;semiAuto 才自动放行低风险高置信项。
+  guardianMode: 'shadow',
+  guardianModel: '', // 空 = 走 summarize 路由(settings.modelRouting.summarize / KINET_MODEL_SUMMARIZE / 默认模型)
   defaultEngine: 'direct' as EngineKind,
   subAgentModel: '',  // 子 agent 默认模型(空 = 跟随主 agent)
   priceInPerMTok: 0.07, // GLM ¥0.5/1M in ≈ $0.07

@@ -696,7 +696,9 @@ function applyI18nDOM(): void {
       refreshNexusNode(conv);
     }
   });
-  api.onConfirmRequest((req) => showConfirm(req.id, req.cmd, (req as { rulesNote?: string }).rulesNote));
+  api.onConfirmRequest((req) => showConfirm(req.id, req.cmd, (req as { rulesNote?: string }).rulesNote, (req as { guardian?: import('../shared/types').GuardianSuggestionInfo }).guardian));
+  // Guardian 半自动放行了一条命令 → 轻提示(让用户知道哪条被模型审过并放行)
+  api.onGuardianNotice?.((n) => uxToast.info(tr('guardian.autoToast', { cmd: n.cmd.slice(0, 60), confidence: Math.round((n.confidence || 0) * 100) })));
   api.onAskRequest((req) => showAskCard(req));
   // main 侧超时(10min)/中止解脱:同步关卡,防卡片残留锁焦点+提交空打。
   // 只关卡不回执(resolver 已被 main 删);id 匹配防误关新弹的卡。
@@ -7134,6 +7136,14 @@ async function showSettings() {
           <option value="always" ${s.approval === 'always' ? 'selected' : ''}>${tr('settings.approval.always')}</option>
           <option value="never" ${s.approval === 'never' ? 'selected' : ''}>${tr('settings.approval.never')}</option>
         </select></div>
+        <div class="field"><label>${tr('settings.guardian')}</label><select id="s-guardian">
+          <option value="off" ${(s.guardianMode ?? 'shadow') === 'off' ? 'selected' : ''}>${tr('settings.guardian.off')}</option>
+          <option value="shadow" ${(s.guardianMode ?? 'shadow') === 'shadow' ? 'selected' : ''}>${tr('settings.guardian.shadow')}</option>
+          <option value="semiAuto" ${(s.guardianMode ?? 'shadow') === 'semiAuto' ? 'selected' : ''}>${tr('settings.guardian.semiAuto')}</option>
+        </select></div>
+        <div class="field-desc">${tr('settings.guardian.desc')}</div>
+        <div class="field"><label>${tr('settings.guardianModel')}</label><input id="s-guardian-model" type="text" list="s-route-models" value="${esc(s.guardianModel ?? '')}" placeholder="${tr('settings.modelRoutingPh')}" /></div>
+        <div class="field-desc" id="s-guardian-stats">${tr('guardian.stats.loading')}</div>
         <div class="field"><label>${tr('settings.sandbox')}</label><select id="s-sandbox">
           <option value="readOnly" ${s.sandbox === 'readOnly' ? 'selected' : ''}>${tr('settings.sandbox.readOnly')}</option>
           <option value="workspaceWrite" ${s.sandbox === 'workspaceWrite' ? 'selected' : ''}>${tr('settings.sandbox.workspaceWrite')}</option>
@@ -8560,6 +8570,7 @@ async function showSettings() {
   });
   renderPlugins();
   initSkillsTab();
+  void refreshGuardianStatsBlock();
 }
 
 // ── 技能(Skills)tab:列表 + 弹层查看/编辑源文件 ──
@@ -8749,6 +8760,8 @@ function readSettingsForm(): AppSettings {
       return v;
     })(),
     sandbox: (document.getElementById('s-sandbox') as HTMLSelectElement).value as AppSettings['sandbox'],
+    guardianMode: ((document.getElementById('s-guardian') as HTMLSelectElement | null)?.value ?? 'shadow') as AppSettings['guardianMode'],
+    guardianModel: ((document.getElementById('s-guardian-model') as HTMLInputElement | null)?.value ?? '').trim(),
     planMode: (document.getElementById('s-plan') as HTMLInputElement).checked,
     notifyOnDone: (document.getElementById('s-notify-done') as HTMLInputElement).checked,
     petEnabled: (document.getElementById('s-pet-enabled') as HTMLInputElement).checked,
@@ -9007,13 +9020,45 @@ let confirmFocusRestore: (() => void) | null = null;
 const sessionApprovedConvs = new Set<string>();
 let confirmConvId: string | null = null;
 
-function showConfirm(id: string, cmd: string, rulesNote?: string) {
+// Guardian 审查统计区块(设置页):已记录 / 已对照 / 一致率 + 最近 4 条抽检。
+async function refreshGuardianStatsBlock(): Promise<void> {
+  const el = document.getElementById('s-guardian-stats');
+  if (!el) return;
+  try {
+    const st = await api.getGuardianStats();
+    if (!st.total) { el.textContent = tr('guardian.stats.empty'); return; }
+    const rate = st.agreeRate == null ? '—' : `${Math.round(st.agreeRate * 100)}%`;
+    const lines = [tr('guardian.stats.summary', { total: st.total, compared: st.compared, agreed: st.agreed, rate, auto: st.autoApproved })];
+    for (const r of st.recent.slice(0, 4)) {
+      const agree = r.agrees == null ? '' : r.agrees ? ' ✓' : ' ✗';
+      const conf = r.confidence == null ? '-' : `${Math.round(r.confidence * 100)}%`;
+      lines.push(`· [${r.mode}] ${r.human}${agree} ← ${r.verdict ?? '?'}(${r.risk ?? '?'} ${conf}) ${r.cmd.slice(0, 48)}`);
+    }
+    el.textContent = lines.join('\n');
+    el.style.whiteSpace = 'pre-line';
+  } catch { el.textContent = ''; }
+}
+
+function showConfirm(id: string, cmd: string, rulesNote?: string, guardian?: import('../shared/types').GuardianSuggestionInfo) {
   if (currentConfirm && currentConfirm !== id) api.confirmResponse(currentConfirm, false); // deny stacked
   confirmConvId = selectedId;
   // 本会话已选"不再询问" → 直接放行,不弹窗
   if (confirmConvId && sessionApprovedConvs.has(confirmConvId)) { api.confirmResponse(id, true); return; }
   currentConfirm = id;
   document.getElementById('modal-cmd')!.textContent = cmd;
+  // Guardian 建议(P0-1 semiAuto 未达自动放行门槛时附上):让用户看到模型为什么没放行
+  const gEl = document.getElementById('modal-guardian');
+  if (gEl) {
+    if (guardian) {
+      const verdict = guardian.verdict === 'approve' ? tr('guardian.verdict.approve') : guardian.verdict === 'deny' ? tr('guardian.verdict.deny') : tr('guardian.verdict.abstain');
+      const risk = guardian.risk === 'low' ? tr('guardian.risk.low') : guardian.risk === 'medium' ? tr('guardian.risk.medium') : tr('guardian.risk.high');
+      gEl.textContent = `${tr('guardian.modalLine', { verdict, risk, confidence: Math.round((guardian.confidence || 0) * 100) })}${guardian.reason ? ` — ${guardian.reason}` : ''}`;
+      gEl.hidden = false;
+    } else {
+      gEl.hidden = true;
+      gEl.textContent = '';
+    }
+  }
   // 危险分级(2026-09):高危命令模式红显,保守正则宁漏勿误(误报会训练用户忽略红色)
   const dangerCmd = /\brm\s+(-[a-z]+\s+)*-\w*[rf]|git\s+push\b[^|]*(-f\b|--force)|drop\s+(table|database)|mkfs|\bdel\s+\/[a-z]*\s|rd\s+\/s|Remove-Item\b[^|]*-Recurse/i.test(cmd) || !!rulesNote;
   document.getElementById('modal')!.classList.toggle('danger', dangerCmd);
