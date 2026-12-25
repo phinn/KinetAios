@@ -22,7 +22,7 @@ import os from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startTurnFeedbackBackfill } from './turn-backfill';
-import { initStore, startHistorySlim, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, usageStats, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi, healOrphanHandoffs } from './store';
+import { initStore, startHistorySlim, incrementalVacuumOnBoot, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, usageStats, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi, healOrphanHandoffs } from './store';
 import { startMemorySyncAuto } from './memory-sync';
 import { startMemorySleep } from './memory-sleep';
 // 只读命令判定(与 AgentLoop 的 codemode 引导共用一份,见 shell-readonly.ts)
@@ -1634,6 +1634,8 @@ if (!gotLock) {
       }
     });
     initStore();
+    // OPT-13: 启动时增量回收空闲页(仅 auto_vacuum=INCREMENTAL 的库生效;≤2000 页,毫秒级)
+    try { incrementalVacuumOnBoot(); } catch { /* best-effort */ }
     // 记忆 Git 同步:挂自动 tick(每分钟查,autoSyncMinutes>0 且配置了 remote 才跑)
     startMemorySyncAuto(
       () => getSettings().memorySync,

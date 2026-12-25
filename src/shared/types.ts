@@ -784,6 +784,34 @@ export interface ContextLedgerSection {
   tokens: number;
 }
 
+/** OPT-13: 数据库体检快照(store.storeHealth) */
+export interface DbHealth {
+  file: string;
+  sizeBytes: number;
+  walBytes: number;
+  shmBytes: number;
+  sizeMB: number;
+  pageSize: number;
+  pageCount: number;
+  freelistPages: number;
+  reclaimableBytes: number;
+  autoVacuum: number; // 0=off / 1=full / 2=incremental
+  journalMode: string;
+  tables: Array<{ name: string; rows: number }>;
+  warnings: string[];
+}
+
+/** OPT-13: 手动压缩 + 孤儿清理结果 */
+export interface DbCompactResult {
+  ok: boolean;
+  mode: 'incremental' | 'full';
+  beforeBytes: number;
+  afterBytes: number;
+  reclaimedBytes: number;
+  orphans: { total: number; tables: Record<string, number> };
+  error?: string;
+}
+
 // 任务清单条目。status 语义:pending 待做 / in_progress 进行中(一次最好只有一个)/ completed 完成。
 export interface TodoItem {
   content: string;
@@ -1314,6 +1342,9 @@ export interface KinetAPI {
   mcpProjectStatus(cwd: string): Promise<{ exists: boolean; trusted: boolean; count: number; file: string; root: string | null; servers: string[] }>;
   mcpTrustProject(cwd: string): Promise<boolean>;
   mcpUntrustProject(cwd: string): Promise<boolean>;
+  /** OPT-13: 数据库体检 / 压缩(清理孤儿 + 增量回收或 VACUUM) */
+  dbHealth(): Promise<DbHealth>;
+  dbCompact(full?: boolean): Promise<DbCompactResult & { health: DbHealth }>;
   deleteConversation(id: string): Promise<boolean>;
   clearConversation(id: string): Promise<boolean>;
   rename(id: string, title: string): Promise<boolean>;

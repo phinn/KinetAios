@@ -127,6 +127,14 @@ export function register(): void {
     await m.mcp.rescan();
     return true;
   });
+  // OPT-13: 数据库体检 / 体积治理(清孤儿 + 增量回收或完整 VACUUM)
+  ipcMain.handle('db-health', () => (require('../store') as typeof import('../store')).storeHealth());
+  ipcMain.handle('db-compact', (_e, full?: boolean) => {
+    const st = require('../store') as typeof import('../store');
+    const orphans = st.cleanupOrphans();
+    const compacted = st.compactStore({ full: full === true });
+    return { ...compacted, orphans, health: st.storeHealth() };
+  });
   ipcMain.handle('save-settings', async (_e, s: AppSettings) => {
     const old = getSettings();
     // P2-4: 完全访问守卫 —— 切到 approval='never' / sandbox='fullAccess' 需二次确认(系统生物识别优先,

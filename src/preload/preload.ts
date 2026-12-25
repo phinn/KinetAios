@@ -27,6 +27,9 @@ const api: KinetAPI = {
   mcpProjectStatus: (cwd) => ipcRenderer.invoke('mcp-project-status', cwd),
   mcpTrustProject: (cwd) => ipcRenderer.invoke('mcp-trust-project', cwd),
   mcpUntrustProject: (cwd) => ipcRenderer.invoke('mcp-untrust-project', cwd),
+  // OPT-13: 数据库体检 / 压缩
+  dbHealth: () => ipcRenderer.invoke('db-health'),
+  dbCompact: (full) => ipcRenderer.invoke('db-compact', full === true),
   listJobs: (convId) => ipcRenderer.invoke('job-list', convId),
   getJob: (id) => ipcRenderer.invoke('job-get', id),
   killJob: (id, reason) => ipcRenderer.invoke('job-kill', id, reason),

@@ -2,9 +2,10 @@
 // history(FTS, recall_memory) + conversations + turns + memories.
 // better-sqlite3 is synchronous — no dispatch-queue locking needed (unlike the Swift port).
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
 import path from 'node:path';
 import { app } from 'electron';
-import type { ChatMsg, Conversation, EngineKind, Turn, UsageStats } from '../shared/types';
+import type { ChatMsg, Conversation, DbCompactResult, DbHealth, EngineKind, Turn, UsageStats } from '../shared/types';
 import { newTurn, BUILTIN_ENGINE_KINDS, isPluginEngine, type BuiltinEngineKind, type ConvEvent } from '../shared/types';
 import { getBoard as getBoardExternal } from './blackboard'; // 团队看板读黑板 stats/notes(黑板不依赖本模块,无环)
 import { parseStoredAssertions, type AssertionDsl } from './assertions'; // 契约断言(可执行完成定义)
@@ -40,7 +41,13 @@ function hasTable(table: string): boolean {
 }
 
 export function initStore(): void {
-  db = new Database(dbFile());
+  const file = dbFile();
+  const fresh = !fs.existsSync(file);
+  db = new Database(file);
+  // OPT-13: 新建库开启 incremental auto_vacuum(必须在建表前设才生效)——
+  // 之后 DELETE 释放的页可被 incremental_vacuum 增量还给 OS,不阻塞。
+  // 旧库保持原模式,可用 compactStore({full:true}) 做一次 VACUUM 切换(auto_vacuum 不能原地改)。
+  if (fresh) db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
   db.pragma('journal_mode = WAL');
   // ponytail: multi-statement .exec runs the whole batch (like sqlite3_exec) —
   // .prepare would only run the first statement and silently skip the rest.
@@ -320,6 +327,155 @@ export function initStore(): void {
 // 删除释放的空间不回收;库真过大时手动 VACUUM 一次即可。
 export function checkpointWal(): void {
   try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* busy:有未完成事务时忽略 */ }
+}
+
+// ── OPT-13: 数据库体积治理 ──
+// 旧行为:只靠 pruneOldConvEvents 清行,SQLite 删除释放的页进 freelist 不还给 OS;
+// VACUUM 在 400MB+ 库上会分钟级阻塞,所以从不自动做。现在四层:
+//   ① 新建库 auto_vacuum=INCREMENTAL(见 initStore)
+//   ② 启动时 incrementalVacuumOnBoot(≤2000 页/次,毫秒级)+ WAL checkpoint
+//   ③ storeHealth():文件/WAL 体积、freelist 可回收量、各表行数、模式 → 体检 + 告警
+//   ④ compactStore(full?) / cleanupOrphans():手动入口;full=VACUUM(顺带把旧库切成 INCREMENTAL)
+
+function fileBytes(p: string): number {
+  try { return fs.statSync(p).size; } catch { return 0; }
+}
+
+function pragmaInt(name: string): number {
+  try {
+    const row = db.prepare(`PRAGMA ${name};`).get() as Record<string, unknown> | undefined;
+    const v = row ? Object.values(row)[0] : 0;
+    return Number(v) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 数据库体检:体积、页统计、可回收空间、各表行数、告警。只读,毫秒级。 */
+export function storeHealth(): DbHealth {
+  const file = dbFile();
+  const sizeBytes = fileBytes(file);
+  const walBytes = fileBytes(file + '-wal');
+  const shmBytes = fileBytes(file + '-shm');
+  const pageSize = pragmaInt('page_size') || 4096;
+  const pageCount = pragmaInt('page_count');
+  const freelistPages = pragmaInt('freelist_count');
+  const autoVacuum = pragmaInt('auto_vacuum'); // 0 off / 1 full / 2 incremental
+  let journalMode = 'unknown';
+  try {
+    const row = db.prepare('PRAGMA journal_mode;').get() as Record<string, unknown> | undefined;
+    journalMode = String(row ? Object.values(row)[0] ?? 'unknown' : 'unknown');
+  } catch { /* ignore */ }
+  const tables: Array<{ name: string; rows: number }> = [];
+  for (const name of [
+    'conversations', 'turns', 'conv_events', 'memories', 'memory_embeddings', 'episodic_memories',
+    'history', 'history_conv', 'cost_log', 'jobs', 'intents', 'guardian_reviews', 'team_members',
+  ]) {
+    try {
+      if (!hasTable(name)) continue;
+      const n = (db.prepare(`SELECT COUNT(*) AS n FROM "${name}";`).get() as { n: number }).n;
+      tables.push({ name, rows: Number(n) || 0 });
+    } catch { /* 单表统计失败不影响整体体检 */ }
+  }
+  const reclaimableBytes = freelistPages * pageSize;
+  const sizeMB = Math.round((sizeBytes / 1048576) * 10) / 10;
+  const warnings: string[] = [];
+  if (sizeMB >= 200) warnings.push(`数据库 ${sizeMB}MB 偏大:可运行 compact(db-compact) 清理孤儿并按需 VACUUM(大库会阻塞数十秒到数分钟)`);
+  if (reclaimableBytes >= 32 * 1048576) warnings.push(`有 ${(reclaimableBytes / 1048576).toFixed(0)}MB 空闲页可回收(compactStore 增量回收即可)`);
+  if (autoVacuum === 0) warnings.push('旧库未开启增量回收(auto_vacuum=0):可选一次完整 VACUUM 切换(之后删除页自动可回收)');
+  if (walBytes >= 64 * 1048576) warnings.push(`WAL 文件 ${(walBytes / 1048576).toFixed(0)}MB 偏大:checkpointWal() 可截断`);
+  return {
+    file, sizeBytes, walBytes, shmBytes, sizeMB,
+    pageSize, pageCount, freelistPages, reclaimableBytes,
+    autoVacuum, journalMode, tables, warnings,
+  };
+}
+
+/**
+ * 启动时增量回收:仅对 auto_vacuum=INCREMENTAL 的库有效,最多回收 maxPages 页(毫秒级)。
+ * 返回实际回收页数(0 = 旧库/无空闲页)。
+ */
+export function incrementalVacuumOnBoot(maxPages = 2000): number {
+  try {
+    if (pragmaInt('auto_vacuum') !== 2) return 0;
+    const free = pragmaInt('freelist_count');
+    if (free <= 0) return 0;
+    const n = Math.min(Math.max(1, Math.floor(maxPages)), free);
+    db.exec(`PRAGMA incremental_vacuum(${n});`);
+    return n;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 手动压缩。
+ * - 默认 incremental:只回收空闲页(auto_vacuum=2 才有效),快、不阻塞;
+ * - full=true:VACUUM 整库重写(旧库 auto_vacuum=0 时先切 INCREMENTAL,趁这次重写生效)。大库会阻塞。
+ */
+export function compactStore(opts: { full?: boolean } = {}): Omit<DbCompactResult, 'orphans'> {
+  const file = dbFile();
+  const mode: 'incremental' | 'full' = opts.full ? 'full' : 'incremental';
+  const beforeBytes = fileBytes(file) + fileBytes(file + '-wal');
+  try {
+    if (opts.full) {
+      if (pragmaInt('auto_vacuum') !== 2) db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+      db.exec('VACUUM;');
+    } else if (pragmaInt('auto_vacuum') === 2) {
+      db.exec('PRAGMA incremental_vacuum;');
+    }
+    checkpointWal();
+    const afterBytes = fileBytes(file) + fileBytes(file + '-wal');
+    return { ok: true, mode, beforeBytes, afterBytes, reclaimedBytes: Math.max(0, beforeBytes - afterBytes) };
+  } catch (e) {
+    return {
+      ok: false, mode, beforeBytes, afterBytes: beforeBytes, reclaimedBytes: 0,
+      error: String((e as Error)?.message ?? e),
+    };
+  }
+}
+
+/**
+ * 清理孤儿行:conv_id 已不在 conversations 表里的残留(turns / conv_events / cost_log / 历史索引 /
+ * jobs / v2_state / episodic / conv_facts / guardian_reviews),以及没有对应 memory 的向量/meta。
+ * 幂等;空串/NULL 的 conv_id 视为全局数据不动。
+ */
+export function cleanupOrphans(): { total: number; tables: Record<string, number> } {
+  const tables: Record<string, number> = {};
+  const del = (label: string, sql: string): void => {
+    try {
+      const r = db.prepare(sql).run() as { changes: number };
+      const n = Number(r.changes) || 0;
+      if (n > 0) tables[label] = n;
+    } catch { /* 表不存在/列缺失 → 跳过 */ }
+  };
+  const orphanConv = `SELECT id FROM conversations`;
+  db.transaction(() => {
+    if (hasTable('history_conv')) {
+      // FTS 行必须先按旁表删,再删旁表本身(否则 rowid 映射丢失后 FTS 行永远清不掉)
+      del('history', `DELETE FROM history WHERE rowid IN (SELECT id FROM history_conv WHERE conv_id IS NOT NULL AND conv_id <> '' AND conv_id NOT IN (${orphanConv}));`);
+      del('history_conv', `DELETE FROM history_conv WHERE conv_id IS NOT NULL AND conv_id <> '' AND conv_id NOT IN (${orphanConv});`);
+    }
+    for (const [t, col] of [
+      ['turns', 'conv_id'], ['conv_events', 'conv_id'], ['cost_log', 'conv_id'], ['v2_state', 'conv_id'],
+      ['jobs', 'conv_id'], ['conv_facts', 'conv_id'], ['episodic_memories', 'conv_id'], ['guardian_reviews', 'conv_id'],
+    ] as const) {
+      if (!hasTable(t)) continue;
+      del(t, `DELETE FROM ${t} WHERE ${col} IS NOT NULL AND ${col} <> '' AND ${col} NOT IN (${orphanConv});`);
+    }
+    if (hasTable('intents')) del('intents', `DELETE FROM intents WHERE conv_id IS NOT NULL AND conv_id <> '' AND conv_id NOT IN (${orphanConv});`);
+    if (hasTable('intent_evidence')) {
+      del('intent_evidence', `DELETE FROM intent_evidence WHERE intent_id NOT IN (SELECT id FROM intents);`);
+    }
+    if (hasTable('memory_embeddings') && hasTable('memories')) {
+      del('memory_embeddings', `DELETE FROM memory_embeddings WHERE memory_id NOT IN (SELECT id FROM memories);`);
+    }
+    if (hasTable('memory_meta') && hasTable('memories')) {
+      del('memory_meta', `DELETE FROM memory_meta WHERE memory_id NOT IN (SELECT id FROM memories);`);
+    }
+  })();
+  const total = Object.values(tables).reduce((a, b) => a + b, 0);
+  return { total, tables };
 }
 
 // Prepared statement 缓存:热路径函数(appendMessage/saveTurn 等)每次调用都 prepare,
