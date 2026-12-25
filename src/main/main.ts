@@ -22,11 +22,11 @@ import os from 'node:os';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { startTurnFeedbackBackfill } from './turn-backfill';
-import { initStore, startHistorySlim, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi, healOrphanHandoffs } from './store';
+import { initStore, startHistorySlim, loadMemories, allMemoryContents, addMemory, updateMemory, deleteMemory, loadMemoryTriples, tripleProvenance, addMemoryTriple, deleteMemoryTriple, loadTaskGraph, saveConversation, saveTurn, searchEnriched, arenaAggregate, usageAggregate, usageStats, setMemoryEmbedding, loadEvents, rulesMatching, memoryStoreApi, healOrphanHandoffs } from './store';
 import { startMemorySyncAuto } from './memory-sync';
 import { startMemorySleep } from './memory-sleep';
 // 只读命令判定(与 AgentLoop 的 codemode 引导共用一份,见 shell-readonly.ts)
-import { isReadOnlyCommand } from './shell-readonly';
+import { isReadOnlyCommand, suggestCommandPrefix } from './shell-readonly';
 import { saveCustomTool, loadCustomTools, deleteCustomTool, loadMemoryTimeline, decayMemories, dedupMemories, loadMemoryBlocks, updateMemoryBlock, loadEpisodicMemories, checkpointWal } from './store';
 import { saveFact, loadFact, listFacts, deleteFact, factsAsBlock } from './store';
 import { listTeamsForConv, convIdFromTeamId, listTeamMembers, loadTeamMember, upsertTeamMember, deleteTeam } from './store';
@@ -41,7 +41,8 @@ import { initJobManager, jobManager } from './JobManager';
 import { setTeamEventEmitter } from './team-events';
 import { getSettings, saveSettings, snapshot, balanceSnapshot } from './settings';
 import { reviewGuardian, shouldAutoApprove, agreeOf } from './guardian';
-import { classifyShellCommand } from './trust-dial';
+import { classifyShellCommand, decideTrust, decideApproval, findToolStat, type ActionProfile } from './trust-dial';
+import { prefixMatches, checkApprovedPrefix, addApprovedPrefix } from './agent-policy';
 import { recordGuardianReview } from './store';
 import { setPrivacyConfirm } from './privacy-gate';
 import { t, type Lang } from '../shared/i18n';
@@ -182,30 +183,63 @@ function privacyConfirm(msg: string): Promise<boolean> {
   });
 }
 
+// ── 前缀白名单会话表(P0-2):convId(或 '__global__') → 本会话允许的前缀集合 ──
+// 「本会话允许 git status*」只活到进程退出;「总是允许」落盘到 <userData>/approved-prefixes.json。
+const sessionPrefixes = new Map<string, Set<string>>();
+// shell 工具近 30 天遥测(Trust Dial 接线用):每分钟最多重算一次,避免每次确认都扫 conv_events。
+let shellStatCache: { at: number; stat: ReturnType<typeof findToolStat> } | null = null;
+function shellTrustStat(): ReturnType<typeof findToolStat> {
+  const now = Date.now();
+  if (shellStatCache && now - shellStatCache.at < 60_000) return shellStatCache.stat;
+  let stat: ReturnType<typeof findToolStat>;
+  try { stat = findToolStat(usageStats(30), 'shell'); } catch { stat = undefined; }
+  shellStatCache = { at: now, stat };
+  return stat;
+}
+
 async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   const s = getSettings();
+  const raw = (meta?.rawCmd ?? cmd).trim();
   // 自动放行:approval=never 或 sandbox=fullAccess(完全访问 = 信任一切操作,与 CLI 引擎 bypassPermissions 对齐)。
   // / Auto-approve: approval=never OR sandbox=fullAccess (matches CLI engines' bypassPermissions).
   if (s.approval === 'never' || s.sandbox === 'fullAccess') return Promise.resolve(true);
   // 只读白名单:即使 approval=always 也放行(工具事件里仍会显示完整命令,只是不弹窗)。
-  if (isReadOnlyCommand(cmd)) return Promise.resolve(true);
+  if (isReadOnlyCommand(raw)) return Promise.resolve(true);
+  // 前缀白名单(P0-2):本会话允许 / 总是允许(用户级) / 策略文件 match:'prefix' 的 allow 规则 → 直接放行。
+  // 余下部分含命令分隔符/替换的不算命中(见 agent-policy.prefixMatches)。
+  const convKey = meta?.convId || '__global__';
+  const sess = sessionPrefixes.get(convKey);
+  if (sess && [...sess].some((p) => prefixMatches(raw, p))) return Promise.resolve(true);
+  if (checkApprovedPrefix(raw, meta?.cwd ?? '')) return Promise.resolve(true);
+  // ── Trust Dial 接线(P0-2):动作分类 + 历史遥测 + approval 档位 → 要不要问 ──
+  // 非 shell 来源(wait_for 探测 / computer-use)按系统级处理(除 never 外都要确认)。
+  const action: ActionProfile = meta?.source && meta.source !== 'shell'
+    ? { tool: meta.source, action: 'system', risk: 'high', reason: '非 shell 工具的系统级操作(桌面/浏览器/探测命令)' }
+    : { tool: 'shell', ...classifyShellCommand(raw) };
+  const stat = shellTrustStat();
+  const verdict = decideTrust(action, stat);
+  const ap = decideApproval({ mode: s.approval, action, verdict, ruleAction: meta?.ruleAction ?? 'none', stat });
+  if (!ap.ask) return Promise.resolve(true);
   const id = `c${process.pid}_${confirmSeq++}`;
   const win = dashboardWin;
   if (!win || win.isDestroyed()) return Promise.resolve(false);
   // ── 动作时刻规则闸(2026-09 纠错闭环 ③)──
   // 命令文本匹配规则触发词 → 把铁律塞进弹窗正文。注入≠遵守的最后一道机械防线:
   // 模型在生成命令时可能没核对铁律,人肉确认时必须看到。
-  const hitRules = rulesMatching(cmd);
+  const hitRules = rulesMatching(raw);
   const rulesNote = hitRules.length
     ? hitRules.map((r) => `⚠️ 铁律: ${r.content}${r.strikes > 0 ? `(犯过 ${r.strikes} 次)` : ''}`).join('\n')
     : null;
+  // 前缀白名单建议:只对可回滚的写(构建/测试/依赖/git 本地操作/脚本)给按钮;
+  // 不可逆/系统级命令不给前缀(不能把 `rm` 或 `curl` 变成「总是允许」)。
+  const prefix = action.action === 'reversible_write' ? suggestCommandPrefix(raw) : '';
   // ── Guardian 审查(P0-1)──
   // shadow:与人工弹窗并行,只记录「Guardian 会怎么判 × 人实际怎么选」,绝不改变结果、不拖慢弹窗;
   // semiAuto:先问 Guardian(最多 6s),低风险 + 高置信 approve 才自动放行一次;其余落回人工,
   //           并把 Guardian 的建议附在弹窗里供参考。
   const gmode = s.guardianMode ?? 'shadow';
   const gInput = {
-    cmd,
+    cmd: raw,
     cwd: meta?.cwd,
     policy: meta?.ruleAction && meta.ruleAction !== 'none' ? { action: meta.ruleAction, reason: meta?.ruleReason } : undefined,
     rulesNote,
@@ -217,16 +251,16 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     pre = await reviewGuardian(gInput, { mode: 'semiAuto' });
     const auto = shouldAutoApprove(pre.decision, {
       policyAction: meta?.ruleAction ?? 'none',
-      actionClass: classifyShellCommand(cmd).action,
+      actionClass: action.action,
     });
     if (auto.ok && pre.decision) {
       recordGuardianReview({
-        convId: null, cmd, cwd: meta?.cwd, mode: 'semiAuto',
+        convId: meta?.convId ?? null, cmd: raw, cwd: meta?.cwd, mode: 'semiAuto',
         verdict: pre.decision.verdict, risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason,
         model: pre.model, ms: pre.ms, tokensIn: pre.tokensIn, tokensOut: pre.tokensOut, costUSD: pre.costUSD,
         human: 'auto', agrees: null,
       });
-      const notice = { cmd: cmd.slice(0, 200), risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason };
+      const notice = { cmd: raw.slice(0, 200), risk: pre.decision.risk, confidence: pre.decision.confidence, reason: pre.decision.reason };
       safeSend(dashboardWin, 'guardian-auto', notice);
       return Promise.resolve(true);
     }
@@ -236,7 +270,18 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
   } else if (gmode === 'shadow') {
     shadowP = reviewGuardian(gInput, { mode: 'shadow' });
   }
-  win.webContents.send('confirm-request', { id, cmd, rulesNote, ...(guardianInfo ? { guardian: guardianInfo } : {}) });
+  // 弹窗上下文:命中规则 / Trust Dial 分类与判定理由 / 前缀(renderer 据此渲染四选项)。
+  const ruleInfo = meta?.ruleAction && meta.ruleAction !== 'none'
+    ? { action: meta.ruleAction, reason: meta.ruleReason, source: meta.ruleSource }
+    : undefined;
+  const trustInfo = { action: action.action, risk: action.risk, decision: verdict.decision, why: ap.why };
+  win.webContents.send('confirm-request', {
+    id, cmd, rulesNote,
+    ...(guardianInfo ? { guardian: guardianInfo } : {}),
+    ...(prefix ? { prefix } : {}),
+    ...(ruleInfo ? { rule: ruleInfo } : {}),
+    trust: trustInfo,
+  });
   return new Promise((resolve) => {
     let recorded = false;
     // 人工决定到达后落一条对照记录(影子/半自动共用;一次确认只写一行)。
@@ -246,7 +291,7 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
       const mode = shadowP ? 'shadow' : pre ? 'semiAuto' : '';
       if (!mode) return;
       const write = (r: Awaited<ReturnType<typeof reviewGuardian>>) => recordGuardianReview({
-        convId: null, cmd, cwd: meta?.cwd, mode,
+        convId: meta?.convId ?? null, cmd: raw, cwd: meta?.cwd, mode,
         verdict: r.decision?.verdict ?? null, risk: r.decision?.risk ?? null, confidence: r.decision?.confidence ?? null,
         reason: r.decision?.reason || r.error || null,
         model: r.model, ms: r.ms, tokensIn: r.tokensIn, tokensOut: r.tokensOut, costUSD: r.costUSD,
@@ -266,6 +311,16 @@ async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
     }, CONFIRM_TIMEOUT_MS);
     pendingConfirms.set(id, (approved, scope) => {
       clearTimeout(timer);
+      // 前缀白名单落账:本会话(内存)/ 总是允许(用户级文件)。
+      if (approved && prefix) {
+        if (scope === 'session_prefix') {
+          let set = sessionPrefixes.get(convKey);
+          if (!set) { set = new Set(); sessionPrefixes.set(convKey, set); }
+          set.add(prefix);
+        } else if (scope === 'always_prefix') {
+          try { addApprovedPrefix(prefix, raw.slice(0, 120)); } catch (e) { console.warn('[confirm] 保存前缀白名单失败:', (e as Error)?.message ?? e); }
+        }
+      }
       recordHuman(scope === 'timeout' ? 'timeout' : scope === 'session' ? 'allow_session' : scope === 'session_prefix' ? 'allow_prefix_session' : scope === 'always_prefix' ? 'allow_prefix_always' : approved ? 'allow' : 'deny');
       resolve(approved);
       petOnConfirmsChanged(); // 用户已回应 → 清「待确认」气泡 / answered → clear the bubble

@@ -696,7 +696,7 @@ function applyI18nDOM(): void {
       refreshNexusNode(conv);
     }
   });
-  api.onConfirmRequest((req) => showConfirm(req.id, req.cmd, (req as { rulesNote?: string }).rulesNote, (req as { guardian?: import('../shared/types').GuardianSuggestionInfo }).guardian));
+  api.onConfirmRequest((req) => showConfirm(req));
   // Guardian 半自动放行了一条命令 → 轻提示(让用户知道哪条被模型审过并放行)
   api.onGuardianNotice?.((n) => uxToast.info(tr('guardian.autoToast', { cmd: n.cmd.slice(0, 60), confidence: Math.round((n.confidence || 0) * 100) })));
   api.onAskRequest((req) => showAskCard(req));
@@ -6739,7 +6739,9 @@ function initApprovalPill(policy: ApprovalPolicy): void {
   syncApprovalPill();
   const pill = document.getElementById('approval-pill');
   pill?.addEventListener('click', async () => {
-    const next: ApprovalPolicy = approvalCurrent === 'always' ? 'never' : 'always';
+    // 五档循环(严 → 松):每次确认 → 不可信才问 → 异常才问 → 高风险才问 → 全部放行
+    const ORDER: ApprovalPolicy[] = ['always', 'untrusted', 'onFailure', 'onRequest', 'never'];
+    const next: ApprovalPolicy = ORDER[(ORDER.indexOf(approvalCurrent) + 1) % ORDER.length];
     try {
       const cur = await api.getSettings();
       await api.saveSettings({ ...cur, approval: next });
@@ -6750,7 +6752,7 @@ function initApprovalPill(policy: ApprovalPolicy): void {
   });
 }
 function approvalModeLabel(p: ApprovalPolicy): string {
-  return p === 'always' ? tr('approval.pill.always') : tr('approval.pill.never');
+  return tr(`approval.pill.${p}`);
 }
 function syncApprovalPill(): void {
   const pill = document.getElementById('approval-pill');
@@ -7134,8 +7136,12 @@ async function showSettings() {
         <div class="field-desc">${tr('settings.v3DeepBackground.desc')}</div>
         <div class="field"><label>${tr('settings.approval')}</label><select id="s-approval">
           <option value="always" ${s.approval === 'always' ? 'selected' : ''}>${tr('settings.approval.always')}</option>
+          <option value="untrusted" ${s.approval === 'untrusted' ? 'selected' : ''}>${tr('settings.approval.untrusted')}</option>
+          <option value="onFailure" ${s.approval === 'onFailure' ? 'selected' : ''}>${tr('settings.approval.onFailure')}</option>
+          <option value="onRequest" ${s.approval === 'onRequest' ? 'selected' : ''}>${tr('settings.approval.onRequest')}</option>
           <option value="never" ${s.approval === 'never' ? 'selected' : ''}>${tr('settings.approval.never')}</option>
         </select></div>
+        <div class="field-desc">${tr('settings.approval.desc')}</div>
         <div class="field"><label>${tr('settings.guardian')}</label><select id="s-guardian">
           <option value="off" ${(s.guardianMode ?? 'shadow') === 'off' ? 'selected' : ''}>${tr('settings.guardian.off')}</option>
           <option value="shadow" ${(s.guardianMode ?? 'shadow') === 'shadow' ? 'selected' : ''}>${tr('settings.guardian.shadow')}</option>
@@ -9039,13 +9045,37 @@ async function refreshGuardianStatsBlock(): Promise<void> {
   } catch { el.textContent = ''; }
 }
 
-function showConfirm(id: string, cmd: string, rulesNote?: string, guardian?: import('../shared/types').GuardianSuggestionInfo) {
+type ConfirmReq = {
+  id: string; cmd: string; rulesNote?: string;
+  guardian?: import('../shared/types').GuardianSuggestionInfo;
+  prefix?: string;
+  rule?: { action: string; reason?: string; source?: string };
+  trust?: { action: string; risk: string; decision: string; why: string };
+};
+
+function showConfirm(req: ConfirmReq) {
+  const { id, cmd, rulesNote, guardian, prefix, rule, trust } = req;
   if (currentConfirm && currentConfirm !== id) api.confirmResponse(currentConfirm, false); // deny stacked
   confirmConvId = selectedId;
-  // 本会话已选"不再询问" → 直接放行,不弹窗
+  // 本会话已选"不再询问" → 直接放行,不弹窗(旧会话级整包放行,保留兼容;新弹窗不再提供该选项)
   if (confirmConvId && sessionApprovedConvs.has(confirmConvId)) { api.confirmResponse(id, true); return; }
   currentConfirm = id;
   document.getElementById('modal-cmd')!.textContent = cmd;
+  // 命中规则 / Trust Dial 分类与判定理由:让用户知道「为什么问」而不只是「要执行什么」(P0-2)
+  const whyEl = document.getElementById('modal-why');
+  if (whyEl) {
+    const parts: string[] = [];
+    if (trust) {
+      const cls = tr(`trust.action.${trust.action}`);
+      const risk = trust.risk === 'low' ? tr('guardian.risk.low') : trust.risk === 'medium' ? tr('guardian.risk.medium') : tr('guardian.risk.high');
+      parts.push(tr('confirm.trustLine', { action: cls, risk, why: trust.why }));
+    }
+    if (rule && rule.action !== 'none') {
+      parts.push(tr('confirm.ruleLine', { action: rule.action, reason: rule.reason || '', source: rule.source || '' }));
+    }
+    whyEl.textContent = parts.join(' · ');
+    whyEl.hidden = parts.length === 0;
+  }
   // Guardian 建议(P0-1 semiAuto 未达自动放行门槛时附上):让用户看到模型为什么没放行
   const gEl = document.getElementById('modal-guardian');
   if (gEl) {
@@ -9059,8 +9089,23 @@ function showConfirm(id: string, cmd: string, rulesNote?: string, guardian?: imp
       gEl.textContent = '';
     }
   }
+  // 前缀白名单按钮(P0-2):仅可回滚写类命令有前缀;不可逆/系统级命令不给「总是允许」入口
+  const prefixRow = document.getElementById('modal-prefix-row');
+  const btnSession = document.getElementById('modal-allow-session') as HTMLButtonElement | null;
+  const btnAlways = document.getElementById('modal-allow-always') as HTMLButtonElement | null;
+  if (prefixRow && btnSession && btnAlways) {
+    if (prefix) {
+      btnSession.textContent = tr('confirm.allowSessionPrefix', { prefix });
+      btnAlways.textContent = tr('confirm.allowAlwaysPrefix', { prefix });
+      btnSession.onclick = () => void closeConfirm(true, 'session_prefix');
+      btnAlways.onclick = () => void closeConfirm(true, 'always_prefix');
+      prefixRow.hidden = false;
+    } else {
+      prefixRow.hidden = true;
+    }
+  }
   // 危险分级(2026-09):高危命令模式红显,保守正则宁漏勿误(误报会训练用户忽略红色)
-  const dangerCmd = /\brm\s+(-[a-z]+\s+)*-\w*[rf]|git\s+push\b[^|]*(-f\b|--force)|drop\s+(table|database)|mkfs|\bdel\s+\/[a-z]*\s|rd\s+\/s|Remove-Item\b[^|]*-Recurse/i.test(cmd) || !!rulesNote;
+  const dangerCmd = /\brm\s+(-[a-z]+\s+)*-\w*[rf]|git\s+push\b[^|]*(-f\b|--force)|drop\s+(table|database)|mkfs|\bdel\s+\/[a-z]*\s|rd\s+\/s|Remove-Item\b[^|]*-Recurse/i.test(cmd) || !!rulesNote || trust?.action === 'irreversible';
   document.getElementById('modal')!.classList.toggle('danger', dangerCmd);
   // 上下文行:哪个会话/哪个引擎在请求执行(之前只有裸命令文本)
   const ctxEl = document.getElementById('modal-ctx');
@@ -9076,24 +9121,18 @@ function showConfirm(id: string, cmd: string, rulesNote?: string, guardian?: imp
       ctxEl.hidden = !label;
     }
   }
-  const noAsk = document.getElementById('modal-noask') as HTMLInputElement | null;
-  if (noAsk) noAsk.checked = false;
   const modalEl = document.getElementById('modal')!;
   modalEl.classList.add('show');
   confirmFocusRestore = trapFocus(modalEl);
 }
-async function closeConfirm(approved: boolean) {
-  const noAsk = (document.getElementById('modal-noask') as HTMLInputElement | null)?.checked;
-  if (currentConfirm) api.confirmResponse(currentConfirm, approved);
+// scope:once = 只执行这一次;session_prefix / always_prefix = 同时把前缀记入会话级 / 用户级白名单
+async function closeConfirm(approved: boolean, scope: import('../shared/types').ConfirmScope = 'once') {
+  if (currentConfirm) api.confirmResponse(currentConfirm, approved, approved ? scope : 'once');
   currentConfirm = null;
   document.getElementById('modal')!.classList.remove('show');
   if (confirmFocusRestore) { confirmFocusRestore(); confirmFocusRestore = null; }
-  // "不再询问" → 会话级放行(运行期有效,重启失效),不再动全局 settings.approval
-  if (approved && noAsk && confirmConvId) {
-    sessionApprovedConvs.add(confirmConvId);
-    uxToast.info(tr('confirm.sessionOk'));
-  }
-  confirmConvId = null;
+  if (!approved) confirmConvId = null;
+  else confirmConvId = null;
 }
 
 // ---------- 远程 Agent 状态条 ----------

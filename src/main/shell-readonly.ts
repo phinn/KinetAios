@@ -18,3 +18,27 @@ export function isReadOnlyCommand(cmd: string): boolean {
   const parts = s.split(/&&|\|\||&|\||;|\n/).map((p) => p.trim()).filter(Boolean);
   return parts.length > 0 && parts.every((p) => READONLY_CMD_RE.test(p));
 }
+
+// ── 前缀建议(2026-12 P0-2):弹窗里「本会话允许 X* / 总是允许 X*」按钮上的前缀 ──
+// 取命令的前 1~3 个词:跳过前导环境变量赋值;第二个词是选项/路径/引号/带特殊字符时只取首词;
+// 对 `npm run build` / `pnpm run test` 这类取到第三个词(只放行这一个脚本,而不是整个 npm run)。
+// 返回值仅供「可回滚写」类命令使用(不可逆/系统级命令由调用方不给前缀按钮,见 main.confirm)。
+export function suggestCommandPrefix(cmd: string): string {
+  let rest = String(cmd ?? '').trim().replace(/\s+/g, ' ');
+  if (!rest) return '';
+  // 跳过前导 VAR=value 赋值
+  while (/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/.test(rest)) rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/, '');
+  // 只取第一条简单命令(遇到分隔符就截断)
+  rest = rest.split(/\s*(?:&&|\|\||[;|`\n])\s*/)[0] ?? '';
+  const toks = rest.split(' ').filter(Boolean);
+  if (!toks.length) return '';
+  const first = toks[0];
+  if (toks.length < 2) return first;
+  const second = toks[1];
+  // 第二个词是选项 / 绝对路径 / 相对父目录 / 带引号或特殊字符 → 只取首词(如 `node -e ...` → `node`)
+  if (second.startsWith('-') || second.startsWith('/') || second.startsWith('.') || second.includes('..') || /["'`$;|&<>]/.test(second)) return first;
+  if ((first === 'npm' || first === 'pnpm' || first === 'yarn') && (second === 'run' || second === 'run-script' || second === 'add' || second === 'install') && toks[2] && /^[A-Za-z0-9_:@-]+$/.test(toks[2])) {
+    return `${first} ${second} ${toks[2]}`;
+  }
+  return `${first} ${second}`;
+}

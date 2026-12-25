@@ -522,6 +522,7 @@ const shell: Tool = {
     const finalCmd = enforceBackgroundOpen(cmd);
     const ok = await ctx.confirm(pv.action === 'ask' ? `⚠️ 策略要求确认(${pv.reason ?? '命中 ask 规则'}):\n${finalCmd}` : finalCmd, {
       cwd: ctx.cwd, ruleAction: pv.action, ruleReason: pv.reason, ruleSource: pv.source, source: 'shell',
+      convId: ctx.convId, rawCmd: finalCmd,
     });
     if (!ok) return `❌ 用户拒绝执行: ${finalCmd}`;
     // 焦点守卫:命令若抢了前台(启动 app/panel/simctl 等),执行完自动把前台还给用户
@@ -604,7 +605,7 @@ const waitForTool: Tool = {
       // 自定义条件会反复执行命令 → 与 shell 同级别把关:自杀守卫 + 用户确认(一次)。
       const kill = hostKillViolation(target);
       if (kill) return `🚫 已拦截 — ${kill}`;
-      const ok = await ctx.confirm(`wait_for 会反复执行这条探测命令,直到它退出码为 0:\n${target}`);
+      const ok = await ctx.confirm(`wait_for 会反复执行这条探测命令,直到它退出码为 0:\n${target}`, { cwd: ctx.cwd, source: 'wait_for', convId: ctx.convId });
       if (!ok) return `❌ 用户拒绝执行探测命令: ${target}`;
       runCommand = async (cmd: string) => {
         const out = await shellExec(cmd, ctx.cwd, 15_000, ctx.signal);
@@ -3362,7 +3363,7 @@ async function cuGate(ctx: ToolCtx, action: string): Promise<string | null> {
   }
   const key = ctx.convId || 'default';
   if (!cuApprovedByConv.get(key)) {
-    const ok = await ctx.confirm(`[Computer Use] ${action}\n(批准后本会话内的鼠标/键盘操作将自动放行)`);
+    const ok = await ctx.confirm(`[Computer Use] ${action}\n(批准后本会话内的鼠标/键盘操作将自动放行)`, { cwd: ctx.cwd, source: 'computer-use', convId: ctx.convId });
     cuApprovedByConnSet(key, ok);
     if (!ok) return '❌ 用户拒绝使用鼠标/键盘控制电脑。';
   }

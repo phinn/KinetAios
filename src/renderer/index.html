@@ -416,12 +416,16 @@
     <div class="modal-card">
       <h3 data-i18n="modal.title">要执行 shell 命令?</h3>
       <div id="modal-ctx" class="modal-ctx" hidden></div>
+      <div id="modal-why" class="modal-ctx modal-why" hidden></div>
       <div id="modal-guardian" class="modal-ctx modal-guardian" hidden></div>
       <pre id="modal-cmd"></pre>
-      <label class="modal-noask"><input type="checkbox" id="modal-noask" /><span data-i18n="modal.noask">本会话不再询问(重启后失效,只影响本会话)</span></label>
+      <div id="modal-prefix-row" class="modal-prefix" hidden>
+        <button id="modal-allow-session" type="button"></button>
+        <button id="modal-allow-always" type="button"></button>
+      </div>
       <div class="actions">
         <button id="modal-cancel" data-i18n="common.cancel">取消</button>
-        <button class="primary" id="modal-ok" data-i18n="modal.ok">执行</button>
+        <button class="primary" id="modal-ok" data-i18n="modal.ok">执行一次</button>
       </div>
     </div>
   </div>

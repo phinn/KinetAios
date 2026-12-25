@@ -5,10 +5,11 @@
 // 「读随便跑、可回滚的写看历史错误率、不可逆的必须问」。
 //
 // v1 边界(刻意保守):
-//   - 纯函数,只产出建议 + 理由,**不改变现有 confirm 行为**(没有任何自动放行接线);
+//   - 分类/建议是纯函数;是否自动放行由 decideApproval(文件末尾,P0-2 接线)按 approval 档位决定,
+//     always / never 档不参考本判定;
 //   - 不信任模型自述的"这是只读命令":shell 一律按命令文本分类,拿不准就升级为不可逆;
 //   - 历史错误率只对"可回滚写"生效,且样本 <5 次不给自动结论。
-import type { UsageStats } from '../shared/types';
+import type { ApprovalPolicy, UsageStats } from '../shared/types';
 
 export type ActionClass = 'read' | 'reversible_write' | 'irreversible' | 'system';
 
@@ -74,7 +75,30 @@ const SHELL_DESTRUCTIVE = [
 // 明确读取型命令:只有全部片段都像读操作,才允许降到 read。
 const SHELL_READONLY = /^(?:\s*(?:cd\s+\S+\s*&&\s*)?)(?:git\s+(?:status|log|diff|show|branch|remote|rev-parse|describe)|ls|ll|cat|head|tail|wc|grep|rg|find|pwd|echo|which|type|node\s+(?:-v|--version)|npm\s+(?:ls|list|run\s+typecheck)|npx\s+tsc\s+--noEmit|python3?\s+--version|uname|whoami|date)\b/;
 
-/** shell 命令细分类:破坏性 > 明确只读 > 其余(未知副作用)。 */
+// 工作区内常见开发命令(2026-12 P0-2):不是只读、但属于「可回滚的写」——构建/测试/lint/装依赖/
+// git 本地提交/mkdir 等。它们会写文件或装包,但产物都能用 git 或 .kinet-snapshots 收回,
+// 不该和 rm -rf 一样永远弹窗。按「片段」判定:整条命令按 && || ; | 换行 切开后每段都必须命中
+// 安全清单,且不得含重定向/替换(>/</`/$() —— 这些留给「不可逆」分支。
+// 注意:python/node 跑脚本在清单里但风险标 medium(脚本内容不可见),其余标 low。
+const SHELL_DEV_SAFE_LOW: RegExp[] = [
+  /^(?:npm|pnpm|yarn|bun)\s+(?:run|run-script|test|build|lint|format|install|ci|add|tsc|exec)\b[^;&|`$<>]*$/,
+  /^npx\s+(?:tsc|eslint|prettier|jest|vitest|playwright|rimraf)\b[^;&|`$<>]*$/,
+  /^(?:tsc|eslint|prettier|jest|vitest|pytest|mypy|ruff|black|flake8)\b[^;&|`$<>]*$/,
+  /^(?:make|cmake|cargo|go|rustc|gcc|g\+\+|clang|swift|mvn|gradle|\.\/gradlew|dotnet|msbuild)\b[^;&|`$<>]*$/,
+  /^git\s+(?:add|commit|stash|switch|fetch|pull|init|branch|tag\s+-l)\b[^;&|`$<>]*$/,
+  /^git\s+(?:diff|log|show)\b[^;&|`$<>]*$/,
+  /^(?:mkdir|touch)\s+[^;&|`$<>]+$/,
+];
+const SHELL_DEV_SAFE_SCRIPT: RegExp[] = [
+  /^(?:node|tsx|ts-node|deno|bun|python3?|ruby|perl|php)\s+[^\s;&|`$<>]+\.(?:js|mjs|cjs|ts|tsx|py|rb|pl|php)\b[^;&|`$<>]*$/,
+];
+
+/** 把命令按命令分隔符切成片段(&& || ; | 换行)。 */
+export function splitShellSegments(cmd: string): string[] {
+  return String(cmd ?? '').split(/\s*(?:&&|\|\||[;|\n])\s*/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** shell 命令细分类:破坏性 > 明确只读 > 工作区开发命令(可回滚写) > 其余(未知副作用=不可逆)。 */
 export function classifyShellCommand(command: string): Pick<ActionProfile, 'action' | 'risk' | 'reason'> {
   const cmd = String(command ?? '').trim();
   if (!cmd) return { action: 'irreversible', risk: 'medium', reason: '空命令或无法解析,按不可逆处理' };
@@ -89,7 +113,15 @@ export function classifyShellCommand(command: string): Pick<ActionProfile, 'acti
   if (SHELL_READONLY.test(cmd)) {
     return { action: 'read', risk: 'none', reason: '命令为只读查询(status/log/diff/ls/cat 等)' };
   }
-  return { action: 'irreversible', risk: 'medium', reason: '命令可能产生未知副作用(非明确只读)' };
+  // 工作区开发命令:全片段命中同一档才降级(脚本档 medium,其余 low)。
+  const segs = splitShellSegments(cmd);
+  if (segs.length > 0 && segs.every((s) => SHELL_DEV_SAFE_LOW.some((re) => re.test(s)))) {
+    return { action: 'reversible_write', risk: 'low', reason: '工作区内常见开发命令(构建/测试/依赖/git 本地操作),可用 git 或快照回滚' };
+  }
+  if (segs.length > 0 && segs.every((s) => SHELL_DEV_SAFE_SCRIPT.some((re) => re.test(s)))) {
+    return { action: 'reversible_write', risk: 'medium', reason: '运行工作区脚本(脚本内容对分类器不可见,但改动可用 git 回滚)' };
+  }
+  return { action: 'irreversible', risk: 'medium', reason: '命令可能产生未知副作用(非明确只读/非工作区开发命令)' };
 }
 
 /** 动作分类:只看工具名 + 参数,不信任模型对"这是只读"的自述。 */
@@ -151,6 +183,56 @@ export function formatTrustReport(profile: ActionProfile, verdict: TrustVerdict,
     `分类依据: ${profile.reason}`,
   ];
   if (stat) lines.push(`近期遥测: ${stat.calls} 次调用 / ${stat.errors} 次失败 / 失败率 ${(stat.rate * 100).toFixed(1)}%`);
-  lines.push('注意: 这是建议,不改变当前确认策略(Trust Dial v1 未接线自动放行)。');
+  lines.push('注意: 这是建议;是否自动放行由 approval 档位决定(P0-2 起 onRequest/onFailure/untrusted 档会按本判定接线,always/never 档不参考)。');
   return lines.join('\n');
+}
+
+// ── Trust Dial 接线:按 approval 档位决定这条命令要不要弹窗(2026-12 P0-2)──
+// 纯函数,不碰 electron:main.confirm 把「策略命中 + 动作分类 + 历史遥测」传进来,拿到
+// { ask, why } 后再决定是否走 Guardian / 弹窗。规则(从硬到软):
+//   - 策略 deny/ask 命中 → 问(deny 在 shell.run 已被拦下,这里只是兜底);
+//   - never → 不问(全放行,由 P2-4 的生物识别与高危二次确认兜底);
+//   - read → 不问;
+//   - always → 问;
+//   - irreversible / system → 问(除 never 外的所有档位都不自动放行);
+//   - reversible_write:
+//       onRequest → 不问(只有高风险/规则命中的动作才打扰人);
+//       onFailure → 仅当 Trust Dial 判 ask 且有足够样本(≥5)证明失败率高 → 问;否则先放行;
+//       untrusted → 仅当 Trust Dial 判 auto(样本≥5 且失败率≤15%)→ 不问,其余一律问。
+export interface ApprovalInput {
+  mode: ApprovalPolicy;
+  action: ActionProfile;
+  verdict: TrustVerdict;
+  ruleAction?: 'deny' | 'ask' | 'allow' | 'none';
+  stat?: ToolStat;
+}
+
+export interface ApprovalDecision {
+  ask: boolean;
+  why: string;
+  autoBy: 'rule' | 'readonly' | 'mode' | 'trust';
+}
+
+export function decideApproval(input: ApprovalInput): ApprovalDecision {
+  const { mode, action, verdict, ruleAction = 'none', stat } = input;
+  if (ruleAction === 'deny') return { ask: true, why: 'agent.policy.json deny 命中(应在 shell.run 被拦下)', autoBy: 'rule' };
+  if (ruleAction === 'ask') return { ask: true, why: 'agent.policy.json / 内置高危规则要求确认', autoBy: 'rule' };
+  if (mode === 'never') return { ask: false, why: 'approval=never:全部自动放行', autoBy: 'mode' };
+  if (action.action === 'read') return { ask: false, why: '只读操作,无副作用', autoBy: 'readonly' };
+  if (mode === 'always') return { ask: true, why: '每次确认档位:非只读命令都需要确认', autoBy: 'mode' };
+  if (action.action === 'irreversible' || action.action === 'system') {
+    return { ask: true, why: `${action.action === 'system' ? '系统级' : '不可逆'}操作在 ${mode} 档位仍须人工确认(${action.reason})`, autoBy: 'trust' };
+  }
+  // reversible_write
+  if (mode === 'onRequest') {
+    return { ask: false, why: `可回滚写,onRequest 档仅高风险/规则命中才询问(${action.reason})`, autoBy: 'trust' };
+  }
+  if (mode === 'onFailure') {
+    const provenBad = verdict.decision === 'ask' && !!stat && stat.measured >= 5 && stat.rate > 0.15;
+    if (provenBad) return { ask: true, why: `近期失败率偏高,先确认一次:${verdict.decideReason}`, autoBy: 'trust' };
+    return { ask: false, why: `可回滚写且近期无高失败率记录(${action.reason}),onFailure 档先放行`, autoBy: 'trust' };
+  }
+  // untrusted:最保守的自动档 —— 没攒够「历史可信」证据之前一律问
+  if (verdict.decision === 'auto') return { ask: false, why: verdict.decideReason, autoBy: 'trust' };
+  return { ask: true, why: `untrusted 档:${verdict.decideReason}`, autoBy: 'trust' };
 }

@@ -24,9 +24,14 @@ export type ChatMsg = {
 
 export type APIProtocol = 'openai' | 'anthropic';
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
-// ponytail: MVP approval is a binary "ask before every shell" toggle. Original has 4 modes
-// (never/onFailure/onRequest/untrusted) — none of those need the multi-agent machinery, add when needed.
-export type ApprovalPolicy = 'always' | 'never';
+// shell 执行确认档位(2026-12 P0-2 扩档,从二值升级为五档;与 Trust Dial 分类 + 前缀白名单配合):
+//   never      全部放行(不弹窗)
+//   onRequest  仅「策略 ask 命中 / 不可逆 / 系统级」才弹窗;可回滚的写(构建、测试、git 本地提交)直接放行
+//   onFailure  异常才问:可回滚的写先放行,只有该动作近期失败率超阈值(Trust Dial 判 ask 且有 ≥5 次样本)才弹窗
+//   untrusted  不可信才问(最保守的自动档):仅「白名单前缀命中 / 可回滚写且近 30 天样本≥5、失败率≤15%」放行
+//   always     每次都问(只读白名单与已授权前缀仍放行)
+// policy 的 deny 与不可逆/系统级动作在除 never 外的所有档位仍要人工确认。
+export type ApprovalPolicy = 'always' | 'never' | 'onRequest' | 'onFailure' | 'untrusted';
 
 // ── 确认桥的附属信息(2026-12)──
 // 工具调用 ctx.confirm 时把「为什么问」带给主进程:Guardian 影子审查、前缀白名单、弹窗展示都要用。
@@ -37,6 +42,10 @@ export interface ConfirmMeta {
   ruleReason?: string;
   ruleSource?: string;
   source?: 'shell' | 'wait_for' | 'computer-use' | 'other';
+  /** 所属会话 id(session 级前缀白名单按会话隔离;缺省 = 全局) */
+  convId?: string;
+  /** 原始命令文本(display 文本可能带「⚠️ 策略要求确认…」前缀;前缀匹配/信任分类/Guardian 都用原始命令) */
+  rawCmd?: string;
 }
 // 用户在确认弹窗里的选择粒度:一次 / 本会话不再问(整会话) / 本会话允许该命令前缀 / 总是允许该前缀。
 // 'timeout' 仅用于 Guardian 记录(弹窗 5 分钟无响应自动拒绝),不会从 renderer 传来。
@@ -1493,7 +1502,15 @@ export interface KinetAPI {
   onConversationRemoved(cb: (convId: string) => void): void;
   // 系统通知点击 → 主进程要求聚焦并切换到对应会话(notifyOnDone 链路)
   onFocusConversation(cb: (convId: string) => void): void;
-  onConfirmRequest(cb: (req: { id: string; cmd: string; rulesNote?: string; guardian?: GuardianSuggestionInfo }) => void): void;
+  onConfirmRequest(cb: (req: {
+    id: string; cmd: string; rulesNote?: string; guardian?: GuardianSuggestionInfo;
+    /** P0-2:可加入白名单的命令前缀(仅可回滚写类命令才有) */
+    prefix?: string;
+    /** agent.policy.json / 内置规则命中 */
+    rule?: { action: string; reason?: string; source?: string };
+    /** Trust Dial 分类与判定理由 */
+    trust?: { action: string; risk: string; decision: string; why: string };
+  }) => void): void;
   /** Guardian 半自动放行通知(主进程自动放行了一条命令时推给 renderer 做 toast)。 */
   onGuardianNotice(cb: (n: GuardianNotice) => void): void;
   /** Guardian 审查统计(设置页 Guardian 区块)。 */

@@ -1,4 +1,4 @@
-// Trust Dial v1(2026-11):动作分级 + 建议。只读,不接线自动放行。
+// Trust Dial:动作分级 + 建议;P0-2 起按 approval 档位接线(decideApproval,见 71-approval-policy)。
 import { assert, test, run } from './harness';
 import { classifyAction, classifyShellCommand, decideTrust, findToolStat, formatTrustReport } from '../../src/main/trust-dial';
 import type { UsageStats } from '../../src/shared/types';
@@ -41,9 +41,15 @@ test('shell:明确只读命令 → read / auto', () => {
 });
 
 test('shell:未知副作用命令 → 不可逆(保守)', () => {
-  const p = classifyShellCommand('npm run build');
+  const p = classifyShellCommand('bash scripts/deploy.sh --env prod');
   assert.equal(p.action, 'irreversible');
   assert.equal(p.risk, 'medium');
+});
+
+test('shell:工作区开发命令 → 可回滚写(P0-2 起,构建/测试/git 本地操作可从宽松档位放行)', () => {
+  const p = classifyShellCommand('npm run build');
+  assert.equal(p.action, 'reversible_write');
+  assert.equal(p.risk, 'low');
 });
 
 test('系统级 / 对外发送 → 始终 ask', () => {
@@ -71,7 +77,7 @@ test('findToolStat + 报告包含关键信息与"未接线"声明', () => {
   const text = formatTrustReport(p, decideTrust(p, stat), stat);
   assert.ok(text.includes('edit_file'));
   assert.ok(text.includes('10 次调用'));
-  assert.ok(text.includes('不改变当前确认策略'));
+  assert.ok(text.includes('approval 档位'), '报告应说明按 approval 档位接线(P0-2)');
 });
 
 run();
