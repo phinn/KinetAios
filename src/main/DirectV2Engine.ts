@@ -437,7 +437,7 @@ export class DirectV2Engine implements Engine {
     // Tool set is built before the prompt so codemodePromptSection(tools) can inline the signatures.
     const channel = conv.feishuKey ? 'feishu' : conv.wecomKey ? 'wecom' : undefined;
     // 归因→策略:冷却中的工具本轮不暴露(见 failure-policy),避免对着坏工具反复烧轮次。
-    const liveTools = [...allTools(channel), ...(await mcp.directTools(2000))]
+    const liveTools = [...allTools(channel), ...(await mcp.directTools(2000, conv.cwd))]
       .filter((t) => !isToolCoolingDown(conv.id, t.name));
     const tools = [...liveTools, codemodeTool];
 

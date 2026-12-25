@@ -23,6 +23,10 @@ const api: KinetAPI = {
   hooksProjectStatus: (cwd) => ipcRenderer.invoke('hooks-project-status', cwd),
   hooksTrustProject: (cwd) => ipcRenderer.invoke('hooks-trust-project', cwd),
   hooksUntrustProject: (cwd) => ipcRenderer.invoke('hooks-untrust-project', cwd),
+  // OPT-12: 项目级 .mcp.json 信任
+  mcpProjectStatus: (cwd) => ipcRenderer.invoke('mcp-project-status', cwd),
+  mcpTrustProject: (cwd) => ipcRenderer.invoke('mcp-trust-project', cwd),
+  mcpUntrustProject: (cwd) => ipcRenderer.invoke('mcp-untrust-project', cwd),
   listJobs: (convId) => ipcRenderer.invoke('job-list', convId),
   getJob: (id) => ipcRenderer.invoke('job-get', id),
   killJob: (id, reason) => ipcRenderer.invoke('job-kill', id, reason),

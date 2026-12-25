@@ -1310,6 +1310,10 @@ export interface KinetAPI {
   hooksProjectStatus(cwd: string): Promise<{ exists: boolean; trusted: boolean; count: number; file: string }>;
   hooksTrustProject(cwd: string): Promise<boolean>;
   hooksUntrustProject(cwd: string): Promise<boolean>;
+  /** OPT-12: 项目级 .mcp.json 信任管理(内容 hash 绑定;信任后按会话 cwd 懒连接) */
+  mcpProjectStatus(cwd: string): Promise<{ exists: boolean; trusted: boolean; count: number; file: string; root: string | null; servers: string[] }>;
+  mcpTrustProject(cwd: string): Promise<boolean>;
+  mcpUntrustProject(cwd: string): Promise<boolean>;
   deleteConversation(id: string): Promise<boolean>;
   clearConversation(id: string): Promise<boolean>;
   rename(id: string, title: string): Promise<boolean>;

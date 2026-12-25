@@ -616,7 +616,7 @@ function skillCatalogSection(): string {
     // 内置工具 + 系统里配置的 MCP 工具(最多等 2s 让连接就绪)。
     // 按会话来源通道过滤 send_file:本地频道看不见飞书/企微发送工具(2026-09-22 误调教训)。
     // 归因→策略:连续失败的工具本轮冷却(不暴露给模型),复盘指令拼进本轮 userInput。
-    const liveTools = [...allTools(conv.feishuKey ? 'feishu' : conv.wecomKey ? 'wecom' : undefined), ...(await mcp.directTools(2000))]
+    const liveTools = [...allTools(conv.feishuKey ? 'feishu' : conv.wecomKey ? 'wecom' : undefined), ...(await mcp.directTools(2000, conv.cwd))]
       .filter((t) => !isToolCoolingDown(conv.id, t.name));
     const tools = [...liveTools, codemodeTool];
     const failureNote = pullFailureDirective(conv.id);

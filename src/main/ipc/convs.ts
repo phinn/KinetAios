@@ -113,6 +113,20 @@ export function register(): void {
   ipcMain.handle('hooks-project-status', (_e, cwd: string) => require('../hooks').projectHooksStatus(String(cwd ?? '')));
   ipcMain.handle('hooks-trust-project', (_e, cwd: string) => require('../hooks').trustProjectHooks(String(cwd ?? '')));
   ipcMain.handle('hooks-untrust-project', (_e, cwd: string) => { require('../hooks').untrustProjectHooks(String(cwd ?? '')); return true; });
+  // OPT-12: 项目级 .mcp.json 信任管理(与 hooks 同款内容 hash 信任;信任/取消后重扫让连接生效)
+  ipcMain.handle('mcp-project-status', (_e, cwd: string) => require('../mcp').projectMcpStatus(String(cwd ?? '')));
+  ipcMain.handle('mcp-trust-project', async (_e, cwd: string) => {
+    const m = require('../mcp') as typeof import('../mcp');
+    const ok = m.trustProjectMcp(String(cwd ?? ''));
+    if (ok) await m.mcp.rescan();
+    return ok;
+  });
+  ipcMain.handle('mcp-untrust-project', async (_e, cwd: string) => {
+    const m = require('../mcp') as typeof import('../mcp');
+    m.untrustProjectMcp(String(cwd ?? ''));
+    await m.mcp.rescan();
+    return true;
+  });
   ipcMain.handle('save-settings', async (_e, s: AppSettings) => {
     const old = getSettings();
     // P2-4: 完全访问守卫 —— 切到 approval='never' / sandbox='fullAccess' 需二次确认(系统生物识别优先,
