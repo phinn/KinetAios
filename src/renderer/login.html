@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:;" />
+  <title>KinetAios</title>
+  <style>
+    /* 复用 dashboard 的 Tahoe 玻璃语言:深底 + 细描边 + 聚焦光晕 */
+    /* Tahoe glass language, matching the dashboard */
+    :root {
+      --bg: #101014; --panel: rgba(28, 28, 34, 0.72);
+      --line: rgba(255, 255, 255, 0.09); --txt: #e8e8ec;
+      --sub: #9a9aa4; --accent: #4f8cff; --danger: #e06060;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      font-family: -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(1200px 600px at 20% -10%, rgba(79, 140, 255, 0.14), transparent 60%),
+        radial-gradient(900px 500px at 110% 110%, rgba(138, 95, 192, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--txt);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .card {
+      width: 340px; padding: 34px 30px 26px; border-radius: 18px;
+      background: var(--panel); border: 1px solid var(--line);
+      backdrop-filter: blur(28px) saturate(140%);
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    }
+    .logo { width: 52px; height: 52px; border-radius: 13px; margin: 0 auto 12px;
+      background: linear-gradient(135deg, #4f8cff, #8a5fc0);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 24px; font-weight: 700; color: #fff; }
+    h1 { font-size: 16px; text-align: center; font-weight: 600; margin-bottom: 2px; }
+    .who { font-size: 12px; color: var(--sub); text-align: center; margin-bottom: 20px; }
+    label { display: block; font-size: 11px; color: var(--sub); margin: 12px 0 5px; }
+    input {
+      width: 100%; height: 38px; border-radius: 10px; padding: 0 12px;
+      background: rgba(255, 255, 255, 0.05); color: var(--txt);
+      border: 1px solid var(--line); outline: none; font-size: 13px;
+      transition: border-color .15s, box-shadow .15s;
+    }
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.22); }
+    input:disabled { opacity: .45; }
+    .row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    button {
+      flex: 1; height: 40px; border-radius: 10px; border: none; cursor: pointer;
+      background: linear-gradient(135deg, #4f8cff, #6f7bff);
+      color: #fff; font-size: 14px; font-weight: 600; letter-spacing: .3px;
+      transition: filter .15s, transform .05s;
+    }
+    button:hover { filter: brightness(1.08); }
+    button:active { transform: scale(.985); }
+    button:disabled { filter: saturate(.3) brightness(.7); cursor: default; }
+    .err { min-height: 18px; margin-top: 12px; font-size: 12px; color: var(--danger);
+      text-align: center; white-space: pre-line; }
+    .foot { margin-top: 16px; text-align: center; font-size: 10.5px; color: #6b6b74; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">K</div>
+    <h1 id="title">KinetAios</h1>
+    <div class="who" id="who"></div>
+    <label id="user-label" for="user">用户名</label>
+    <input id="user" type="text" autocomplete="username" />
+    <label id="pw-label" for="pw">密码</label>
+    <input id="pw" type="password" autocomplete="current-password" autofocus />
+    <div class="row"><button id="btn">解锁</button></div>
+    <div class="err" id="err"></div>
+    <div class="foot" id="foot">KinetAios · 本机门禁</div>
+  </div>
+  <script>
+    // 登录窗逻辑:拿状态(记住的用户名/剩余冷却) → 输入密码 → auth:login → main 侧 unlockNow 收窗。
+    // Login window: fetch status (remembered username / cooldown) → verify → main unlocks.
+    const $ = (id) => document.getElementById(id);
+    const t = {
+      zh: {
+        unlock: '解锁', verifying: '验证中…', pw: '密码', user: '用户名',
+        last: (u, s) => (u ? `欢迎回来,${u}` : '欢迎') + (s ? ` · 上次登录 ${s}` : ''),
+        wrong: '密码不正确', throttled: (s) => `尝试过于频繁,请 ${s} 后再试`,
+        locked: '已锁定,请稍后再试', generic: '解锁失败,请重试',
+        foot: 'KinetAios · 本机门禁', count: (n) => `${n} 秒`,
+      },
+      en: {
+        unlock: 'Unlock', verifying: 'Verifying…', pw: 'Password', user: 'Username',
+        last: (u, s) => (u ? `Welcome back, ${u}` : 'Welcome') + (s ? ` · Last login ${s}` : ''),
+        wrong: 'Incorrect password', throttled: (s) => `Too many attempts, retry in ${s}`,
+        locked: 'Locked, try again later', generic: 'Unlock failed, please retry',
+        foot: 'KinetAios · local gate', count: (n) => `${n}s`,
+      },
+    };
+    let lang = (navigator.language || 'zh').startsWith('zh') ? t.zh : t.en;
+    let cooldownTimer = null;
+
+    function fmtLast(ts) {
+      if (!ts) return '';
+      const d = new Date(ts);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    function setCooldown(ms) {
+      if (cooldownTimer) { clearInterval(cooldownTimer); cooldownTimer = null; }
+      if (!(ms > 0)) return;
+      const end = Date.now() + ms;
+      const tick = () => {
+        const left = end - Date.now();
+        if (left <= 0) {
+          clearInterval(cooldownTimer); cooldownTimer = null;
+          $('pw').disabled = false; $('btn').disabled = false; $('err').textContent = '';
+          $('btn').textContent = lang.unlock;
+          return;
+        }
+        $('err').textContent = lang.throttled(lang.count(Math.ceil(left / 1000)));
+      };
+      $('pw').disabled = true; $('btn').disabled = true;
+      tick(); cooldownTimer = setInterval(tick, 500);
+    }
+    async function submit() {
+      const user = $('user').value.trim();
+      const pw = $('pw').value;
+      if (!pw) return;
+      $('btn').disabled = true; $('btn').textContent = lang.verifying;
+      $('err').textContent = '';
+      try {
+        const r = await window.kinet.authLogin(user, pw);
+        if (r && r.ok) return; // main 侧解锁后销毁本窗,无需再做任何事
+        if (r && r.error === 'throttled') { setCooldown(r.retryInMs || 30000); return; }
+        $('err').textContent = r && r.error === 'wrong-password' ? lang.wrong : lang.generic;
+      } catch { $('err').textContent = lang.generic; }
+      $('pw').value = ''; $('pw').focus();
+      $('btn').disabled = false; $('btn').textContent = lang.unlock;
+    }
+    async function init() {
+      try {
+        const st = await window.kinet.authStatus();
+        $('user').value = st.username || ''; // 记住的用户信息:自动填充上次登录名
+        $('who').textContent = lang.last(st.username, fmtLast(st.lastLoginAt));
+        if (st.retryInMs > 0) setCooldown(st.retryInMs);
+      } catch { /* 状态拿不到就当全新会话 */ }
+      $('title').textContent = 'KinetAios';
+      $('user-label').textContent = lang.user;
+      $('pw-label').textContent = lang.pw;
+      $('btn').textContent = lang.unlock;
+      $('foot').textContent = lang.foot;
+    }
+    $('btn').addEventListener('click', submit);
+    $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    $('user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('pw').focus(); });
+    init();
+  </script>
+</body>
+</html>
