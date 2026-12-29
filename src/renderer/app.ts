@@ -6,7 +6,7 @@ import { t, engineLabel, setPluginEngineLabels, LANGS, type Lang } from '../shar
 import { swapBaseUrlForProtocol } from '../shared/providerEndpoints';
 import { formatUsageStats } from '../shared/usage-format';
 import { engineColor } from './engine-colors';
-import type { ApprovalPolicy, AppSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, TeamInfo, TeamOverview, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
+import type { ApprovalPolicy, AppSettings, AuthSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, TeamInfo, TeamOverview, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
 import { renderMarkdown as md, decodeHTMLEntities } from './markdown';
 import { uxToast } from './ux-toast';
 import { trapFocus, saveFocus } from './focus-manager';
@@ -7198,6 +7198,9 @@ async function showSettings() {
   // from readSettingsForm() which reads goalChainCache — a late seed would round-trip
   // the empty init value back into the snapshot and wipe the chain on next save.
   goalChainCache = s.goalProfileChain ?? [];
+  // 登录门禁:快照给 readSettingsForm 回填用(main 侧剥离后整包保存不伤凭据)。
+  // Snapshot for readSettingsForm pass-through (main strips it; bulk save can't hurt credentials).
+  (window as unknown as { __authSnapshot?: AuthSettings }).__authSnapshot = s.auth;
   lastSettingsSnapshot = s;
   const root = document.getElementById('settings')!;
   root.innerHTML = `
@@ -7714,13 +7717,67 @@ async function showSettings() {
         <h3>${ICON.shield} ${tr('settings.tab.security')}</h3>
         <div class="field-desc">${tr('settings.security.desc')}</div>
 
-        <!-- 隐私闸:数据出网敏感检测(默认关) -->
+        <!-- 登录门禁:开关 + 记住用户名 + 改密 + 自动解锁 + 空闲自动锁(main 侧 auth:setup/auth:auto-unlock) -->
+<div class="s-sub-panel">
+  <label class="switch-label" style="margin-bottom:8px">
+    <span class="switch"><input type="checkbox" id="s-auth-enabled" ${s.auth?.enabled ? 'checked' : ''} onchange="this.closest('.s-sub-panel').classList.toggle('auth-on', this.checked)" /><span class="track"><span class="thumb"></span></span></span>
+    <span class="s-sub-panel-title">${tr('settings.auth.title')}</span>
+  </label>
+  <div class="field-desc">${tr('settings.auth.desc')}</div>
+  <div class="auth-fields">
+    <div class="row" style="gap:8px;margin:8px 0">
+      <input id="s-auth-user" placeholder="${tr('settings.auth.username')}" value="${s.auth?.username ?? ''}" style="flex:1" />
+    </div>
+    <div class="row" style="gap:8px;margin:8px 0">
+      <input id="s-auth-pass" type="password" placeholder="${tr('settings.auth.newpass')}" style="flex:1" />
+    </div>
+    <div class="row" style="gap:8px;margin:8px 0">
+      <input id="s-auth-pass2" type="password" placeholder="${tr('settings.auth.newpass2')}" style="flex:1" />
+    </div>
+    <label class="switch-label" style="margin:8px 0">
+      <span class="switch"><input type="checkbox" id="s-auth-auto" ${s.auth?.autoUnlock ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span>
+      <span class="field-desc">${tr('settings.auth.autounlock')}</span>
+    </label>
+    <div class="row" style="gap:8px;margin:8px 0">
+      <label class="field-desc" style="white-space:nowrap">${tr('settings.auth.idle')}</label>
+      <input id="s-auth-idle" type="number" min="0" max="240" value="${s.auth?.lockOnIdleMin ?? 0}" style="width:70px" />
+      <span class="field-desc">${tr('settings.auth.idleUnit')}</span>
+    </div>
+    <div class="row"><button id="s-auth-save" class="ghost">${tr('settings.auth.apply')}</button><span id="s-auth-msg" class="field-desc"></span></div>
+  </div>
+</div>
+<!-- 隐私闸:数据出网敏感检测(默认关) -->
         <div class="s-sub-panel">
           <label class="switch-label" style="margin-bottom:8px">
             <span class="switch"><input type="checkbox" id="s-privacy-gate" ${s.privacyGateEnabled ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span>
             <span class="s-sub-panel-title">${tr('settings.privacy.title')}</span>
           </label>
           <div class="s-sub-panel-desc-indent">${tr('settings.privacy.desc')}</div>
+        </div>
+
+        <!-- 登录门禁:配置开关 + 强制登录 + 记住用户(凭据走 auth:setup 专用通道) -->
+        <!-- Login gate: settings switch + forced login + remembered user (credentials go through the auth:setup channel) -->
+        <div class="s-sub-panel">
+          <label class="switch-label" style="margin-bottom:8px">
+            <span class="switch"><input type="checkbox" id="s-auth-enabled" ${s.auth?.enabled ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span>
+            <span class="s-sub-panel-title">${tr('settings.auth.title')}</span>
+          </label>
+          <div class="s-sub-panel-desc-indent">${tr('settings.auth.desc')}</div>
+          <div id="s-auth-fields" style="display:grid;grid-template-columns:130px 1fr;gap:8px 10px;align-items:center;margin:10px 0 0 46px">
+            <label class="field-desc" style="margin:0">${tr('settings.auth.username')}</label>
+            <input class="s-input" id="s-auth-username" value="${esc(s.auth?.username ?? '')}" placeholder="${tr('settings.auth.usernamePh')}" />
+            <label class="field-desc" style="margin:0">${tr('settings.auth.password')}</label>
+            <input class="s-input" id="s-auth-password" type="password" placeholder="${s.auth?.enabled ? tr('settings.auth.passwordKeep') : tr('settings.auth.passwordNew')}" autocomplete="new-password" />
+            <label class="field-desc" style="margin:0">${tr('settings.auth.idleLock')}</label>
+            <input class="s-input" id="s-auth-idle" type="number" min="0" max="1440" value="${s.auth?.lockOnIdleMin ?? 0}" />
+            <label class="field-desc" style="margin:0">${tr('settings.auth.autoUnlock')}</label>
+            <div style="display:flex;align-items:center;gap:10px">
+              <span class="switch"><input type="checkbox" id="s-auth-autounlock" ${s.auth?.autoUnlock ? 'checked' : ''} /><span class="track"><span class="thumb"></span></span></span>
+              <span class="field-desc" style="margin:0">${tr('settings.auth.autoUnlockDesc')}</span>
+            </div>
+            <div></div>
+            <div class="field-desc" id="s-auth-last" style="margin:0">${s.auth?.lastLoginAt ? tr('settings.auth.lastLogin') + ' ' + new Date(s.auth.lastLoginAt).toLocaleString() : ''}</div>
+          </div>
         </div>
       </div>
       </div><!-- /security panel -->
@@ -8119,6 +8176,39 @@ async function showSettings() {
   }
   document.getElementById('s-save')!.onclick = async () => {    const ns = readSettingsForm();
     await api.saveSettings(ns);
+    // 登录门禁:整包保存不含凭据(auth 块被 main 剥离);表单里的开关/凭据单独走 auth:setup。
+    // Login gate: bulk save carries no credentials (stripped on main); the form's
+    // switch/fields go through the dedicated auth:setup channel below.
+    try {
+      const enabledEl = document.getElementById('s-auth-enabled') as HTMLInputElement | null;
+      const wantEnabled = Boolean(enabledEl?.checked);
+      const cur = ns.auth;
+      const pw = (document.getElementById('s-auth-pass') as HTMLInputElement)?.value ?? '';
+      const pw2 = (document.getElementById('s-auth-pass2') as HTMLInputElement)?.value ?? '';
+      const user = (document.getElementById('s-auth-user') as HTMLInputElement)?.value.trim() ?? '';
+      const idle = Math.max(0, Math.min(1440, parseInt((document.getElementById('s-auth-idle') as HTMLInputElement)?.value ?? '0', 10) || 0));
+      if (wantEnabled && (!cur?.enabled || pw || pw2)) {
+        // 首次启用或改密:密码必填 + 两次一致(不一致 = 明显手误,当场拦)
+        if (!pw) { showMsg(tr('settings.auth.errPwRequired'), false); return; }
+        if (pw.length < 4) { showMsg(tr('settings.auth.errPwShort'), false); return; }
+        if (pw !== pw2) { showMsg(tr('settings.auth.errMismatch'), false); return; }
+        const r = await api.authSetup({ enabled: true, username: user, password: pw, lockOnIdleMin: idle });
+        if (!r.ok) { showMsg(tr('settings.auth.errSetup') + (r.error ?? ''), false); return; }
+      } else if (!wantEnabled && cur?.enabled) {
+        const r = await api.authSetup({ enabled: false });
+        if (!r.ok) { showMsg(tr('settings.auth.errSetup') + (r.error ?? ''), false); return; }
+      } else if (wantEnabled && cur?.enabled && !pw) {
+        // 已启用不改密:仅同步用户名/空闲锁参数
+        await api.authSetup({ enabled: true, username: user, lockOnIdleMin: idle });
+      }
+      // 自动解锁令牌:只在门禁已启用时跟随开关;失败不阻塞整体保存
+      const auEl = document.getElementById('s-auth-auto') as HTMLInputElement | null;
+      if (auEl && wantEnabled) {
+        const wantAu = auEl.checked;
+        if (wantAu !== Boolean(cur?.autoUnlock)) await api.authAutoUnlock(wantAu);
+      }
+      showMsg(tr('settings.auth.savedOk'), true);
+    } catch { /* 门禁通道失败不阻塞其它设置保存 */ }
     profileCache = ns.modelProfiles || []; // 同步缓存
     lang = ns.lang; // 语言切了 → 刷静态文本 + 重渲(侧栏/主区/设置面板自身)
     setTownLang(lang); // 同步小镇视图语言 / sync town view lang
@@ -9107,6 +9197,10 @@ function readSettingsForm(): AppSettings {
     // Goal 监工参数(goal tab):链缓存由 renderGoalChain 的增删维护,保存时写回。
     goalSupervisorEnabled: Boolean((document.getElementById('s-goal-supervisor') as HTMLInputElement)?.checked),
     privacyGateEnabled: Boolean((document.getElementById('s-privacy-gate') as HTMLInputElement)?.checked),
+    // 登录门禁凭据不走整包保存(auth:setup 专用通道);回传原快照占位,main 侧会剥离。
+    // Login-gate credentials never go through bulk save (auth:setup channel only);
+    // the original snapshot is passed through and stripped on the main side.
+    auth: (window as unknown as { __authSnapshot?: AuthSettings }).__authSnapshot ?? undefined,
     // 上下文/编排开关:元素不存在时按「开」处理(默认值),避免缺 DOM 时被静默关掉。
     foldHysteresisEnabled: (document.getElementById('s-fold-hysteresis') as HTMLInputElement)?.checked ?? true,
     codemodeNudgeEnabled: (document.getElementById('s-codemode-nudge') as HTMLInputElement)?.checked ?? true,
