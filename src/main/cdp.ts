@@ -9,7 +9,7 @@
 // 生命周期:首个 browser_* 工具调用时惰性拉起 Chrome(独立 user-data-dir),进程随 app 退出清理。
 // Launch is lazy (first browser_* call); the child process is killed on app quit.
 
-import { spawn, ChildProcess } from 'node:child_process';
+import { spawn, ChildProcess, execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -79,6 +79,102 @@ function httpGetJson(url: string, timeoutMs = 5000): Promise<any> {
   });
 }
 
+/**
+ * 探活一个 CDP 端口(/json/version 可达 = DevTools 端点在监听)。
+ */
+async function cdpAlive(port: number, timeoutMs = 1500): Promise<boolean> {
+  try {
+    await httpGetJson(`http://127.0.0.1:${port}/json/version`, timeoutMs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 找回「已经活着但本进程不认识的」agent Chrome 端口。
+ *
+ * 1229 根修(真实事故):app 重启后内存里的 chromeProc/chromePid 全丢,
+ * 但上一次拉起的 agent Chrome 进程还活着(实测 PID 65846 跑了 8 天,端口 63663)。
+ * 于是 ensureAgentChrome 直接去【重新拉起】一个同 profile 的 Chrome →
+ * Chrome 发现 profile 被 SingletonLock 占用 → 新实例【秒退】→
+ * 报 "Chrome 启动后立即退出(端口被占用或 profile 损坏)" → 所有 browser_* 工具全废。
+ *
+ * 根因是"进程存活 ≠ 本进程记得它"。认领顺序按【profile 归属】从严到宽:
+ *   ① ps 里 --user-data-dir 命中 agent profile 的 Chrome → 取它的端口(最准)
+ *   ② DevToolsActivePort 文件(Chrome 写在 --user-data-dir 根目录)
+ *   ③ 兜底:扫本机所有 LISTEN 端口,认任何 Chrome DevTools 端点
+ * ①②③ 都要 /json/version 探活通过才认领。
+ */
+async function adoptExistingAgentChrome(): Promise<number | null> {
+  const profile = agentProfileDir();
+
+  // ① ps 找同 profile 的 Chrome 进程 → 它的 --remote-debugging-port
+  try {
+    const out = execFileSync('ps', ['-ax', '-o', 'command='], { encoding: 'utf8', timeout: 3000 });
+    for (const line of out.split('\n')) {
+      if (!line.includes('remote-debugging-port')) continue;
+      if (!line.includes(profile)) continue;
+      const m = line.match(/--remote-debugging-port=(\d+)/);
+      if (m && await cdpAlive(Number(m[1]))) return Number(m[1]);
+    }
+  } catch { /* ps 不可用 → 走 ② */ }
+
+  // ② DevToolsActivePort(Chrome 写在 --user-data-dir 根目录;
+  //    app 的 user-data-dir 就是 agent profile 目录本身)
+  for (const dap of [
+    path.join(profile, 'DevToolsActivePort'),
+    path.join(path.dirname(profile), 'DevToolsActivePort'),
+  ]) {
+    try {
+      const port = Number(fs.readFileSync(dap, 'utf8').split('\n')[0].trim());
+      if (port > 0 && await cdpAlive(port)) return port;
+    } catch { /* 文件不存在/读不到 → 继续 */ }
+  }
+
+  // ③ 兜底:扫本机所有 LISTEN 端口,认任何 Chrome DevTools 端点
+  // ⚠️ 1229:这里【不能】拿到第一个就返回 —— 本机常同时存在多个 Chrome DevTools 实例:
+  //   - agent profile(正确,带 eleduck 登录态)
+  //   - /tmp/kinet-agent-chrome(旧版遗留 profile,没有登录态)
+  // 认错实例 → 后续所有 cookie 读取全空(实测 9222 上 eleduck token 数 = 0)。
+  // 所以:候选【全部】收集起来,优先选 agent profile 那个,最后才用其它端口兜底。
+  let ports: number[] = [];
+  try {
+    const out = execFileSync('/usr/sbin/lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'],
+      { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    for (const line of out.split('\n')) {
+      const m = line.match(/TCP\s+(?:127\.0\.0\.1|\*|localhost):(\d+)\s+\(LISTEN\)/);
+      if (m) ports.push(Number(m[1]));
+    }
+  } catch { /* lsof 不可用 → 没有可认领的实例 */ }
+
+  const fallback: number[] = [];
+  for (const p of [...new Set(ports)]) {
+    if (p === chromePort) continue;
+    try {
+      const ver = await httpGetJson(`http://127.0.0.1:${p}/json/version`, 1200);
+      if (!ver || !ver.Browser) continue;
+      // 认领前确认这个端口背后的 Chrome 用的确实是 agent profile
+      if (chromeInstanceUsesProfile(p, profile)) return p;
+      fallback.push(p);
+    } catch { /* 不是 DevTools 或不可达 */ }
+  }
+  // 只有实在找不到 agent profile 实例时才用别的端口兜底
+  return fallback.length ? fallback[0] : null;
+}
+
+/** 某个 DevTools 端口背后的 Chrome 进程,是否在用指定的 user-data-dir */
+function chromeInstanceUsesProfile(port: number, profile: string): boolean {
+  try {
+    const out = execFileSync('ps', ['-ax', '-o', 'command='], { encoding: 'utf8', timeout: 3000 });
+    for (const line of out.split('\n')) {
+      if (!line.includes(`--remote-debugging-port=${port}`)) continue;
+      if (line.includes(`--user-data-dir=${profile}`)) return true;
+    }
+  } catch { /* ps 不可用 → 判不出,交给调用方兜底 */ }
+  return false;
+}
+
 /** 确保 agent Chrome 已启动并返回 DevTools 端口。 */
 export async function ensureAgentChrome(): Promise<string> {
   // 已在跑:验证 DevTools 端口还活着(用户手动关掉 Chrome 的场景)
@@ -95,6 +191,16 @@ export async function ensureAgentChrome(): Promise<string> {
     }
   }
   if (chromeStarting) return chromeStarting;
+
+  // 1229 根修:内存句柄丢了但 agent Chrome 可能还活着(app 重启场景)。
+  // 先认领活着的实例,认领不到再拉起 —— 否则会撞 profile 锁 → 新实例秒退。
+  const adopted = await adoptExistingAgentChrome();
+  if (adopted) {
+    chromePort = adopted;
+    chromeProc = null;
+    chromePid = null; // 不拥有这个进程,退出时不要去 kill 别人的实例
+    return String(adopted);
+  }
 
   chromeStarting = (async () => {
     const bin = chromeBinCandidates().find((p) => { try { fs.accessSync(p); return true; } catch { return false; } });
