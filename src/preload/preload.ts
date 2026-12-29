@@ -59,6 +59,12 @@ const api: KinetAPI = {
   setCrossProjectMemory: (id, enabled) => ipcRenderer.invoke('set-cross-project-memory', id, enabled),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (s) => ipcRenderer.invoke('save-settings', s),
+  // ── 登录门禁:白名单通道,锁定期间唯一可用的一组(见 main/auth.ts)──
+  authStatus: () => ipcRenderer.invoke('auth:status'),
+  authLogin: (username, password) => ipcRenderer.invoke('auth:login', username, password),
+  authLock: () => ipcRenderer.invoke('auth:lock'),
+  authSetup: (opts) => ipcRenderer.invoke('auth:setup', opts),
+  authAutoUnlock: (on) => ipcRenderer.invoke('auth:auto-unlock', on),
   setAppIcon: (iconKey) => ipcRenderer.invoke('set-app-icon', iconKey),
   resolveIconUrl: (file) => ipcRenderer.invoke('resolve-icon-url', file),
   testConnection: (s?) => ipcRenderer.invoke('test-connection', s),

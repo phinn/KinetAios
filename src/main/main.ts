@@ -54,6 +54,10 @@ import { listSkills, readSkillSource, saveSkillSource } from './skills';
 import { mcp } from './mcp';
 import { localMcpServer } from './mcp-server';
 import { webCompanionServer } from './web-companion';
+import {
+  initAuth, installIpcGate, registerAuthIpc, initAuthHooks, isAuthGateEnabled,
+  tryAutoUnlock, doLock, focusLoginWindow, isUnlocked, onUnlocked, type AuthDeps,
+} from './auth';
 import { allTools } from './tools';
 import { killAgentChrome } from './cdp';
 import { binEnv } from './engines';
@@ -612,7 +616,7 @@ import { emitTeamEvent } from './team-events';
 import { deps } from './ipc/ctx';
 import { register as registerIpcModules } from './ipc/register';
 import { createSplash, dismissSplash, pluginSplashSnap, builtinSplashHtml, DASHBOARD_W, DASHBOARD_H } from './splash';
-import { applyPetSetting, petOnAgentEvent, petOnConfirmsChanged, petOnConversations, setPetDeps, setPetOpenCallback, togglePet } from './pet';
+import { applyPetSetting, petOnAgentEvent, petOnConfirmsChanged, petOnConversations, setPetDeps, setPetOpenCallback, togglePet, hidePet } from './pet';
 export { emitTeamEvent };
 
 // ── P1 加固: 窗口导航防护(window-open / 跳转拦截面)──
@@ -1252,7 +1256,91 @@ function makeTrayIcon() {
   return nativeImage.createFromBuffer(Buffer.concat([sig, ihdr, idat, iend]), { width: S, height: S });
 }
 
+// ── 登录门禁辅助(模块级;由 auth.ts 的 deps 回调驱动)──
+// Auth-gate helpers (module scope) driven by auth.ts deps callbacks.
+
+/** 锁定时隐藏全部主窗与宠物(登录窗由 auth.ts 负责)。 */
+function hideDashboardForLock(): void {
+  for (const w of [dashboardWin, quickWin, metricsWin, filesWin, arenaWin]) {
+    try { if (w && !w.isDestroyed()) w.hide(); } catch { /* destroyed */ }
+  }
+  try { hidePet(); } catch { /* 未启用 */ }
+}
+
+/** gated 服务:cron 调度 + 本机 MCP server + 手机伴侣 —— 三条能绕过 TaskManager 的通道。 */
+function startGatedServices(): void {
+  startCronScheduler();
+  const s = getSettings();
+  if (s.localMcpServer?.enabled) {
+    localMcpServer.setTools(allTools());
+    localMcpServer.setToken(s.localMcpServer.token || '');
+    localMcpServer.start(s.localMcpServer.port, s.localMcpServer.token || '').catch((e) => {
+      console.warn('[mcp-server] 自启动失败:', e.message);
+    });
+  }
+  // 手机伴侣:settings 开启 + token 非空才自启(token 空则跳过,等用户在设置里生成)。
+  if (s.webRemote?.enabled && s.webRemote?.token) {
+    webCompanionServer.start(s.webRemote.port, s.webRemote.token).catch((e) => {
+      console.warn('[web-companion] 自启动失败:', e.message);
+    });
+  }
+}
+
+function stopGatedServices(): void {
+  stopCronScheduler();
+  void localMcpServer.stop().catch(() => {});
+  void webCompanionServer.stop().catch(() => {});
+}
+
+let mainShellStarted = false;
+/** 主窗 shell:splash→dashboard→托盘→宠物→热键→Dock。解锁后恢复;幂等(重复调用只前置主窗)。 */
+function initMainWindowShell(): void {
+  if (mainShellStarted) { showDashboard(); return; }
+  mainShellStarted = true;
+  // 启动动画先出(读设置:kind=none 则跳过;内置款在 splash.ts,插件款走贡献点)。
+  // Splash first: frameless mini window; skipped when settings.splash.kind === 'none'.
+  createSplash();
+  dashboardWin = createDashboard();
+  tray = createTray();
+  // 桌面宠物:按设置启动;双击宠物 → 切换主窗(前台可见→收起,最小化/托盘/未建→还原置前)。
+  setPetOpenCallback(() => toggleDashboardFromPet());
+  // 宠物能力注入:会话快照/确认队列/发消息/停止/聚焦/新会话(宠物是常驻状态面板+入口)。
+  // Pet capabilities: snapshots, confirm queue, send/cancel/focus/new (the pet is a status panel + launcher).
+  setPetDeps({
+    conversations: () => taskManager.list().map((c) => ({
+      id: c.id, title: convTitle(c), status: c.status, running: c.status === 'running', updatedAt: c.updatedAt,
+    })),
+    pendingConfirms: () => pendingConfirms.size,
+    send: async (id, text) => {
+      try { await taskManager.sendDetached(id, text); return { ok: true }; }
+      catch (e) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
+    },
+    cancel: (id) => taskManager.cancel(id),
+    focusConversation: (id) => {
+      showDashboard();
+      try { dashboardWin?.webContents.send('focus-conversation', id); } catch { /* 窗口已销毁 */ }
+    },
+    newConversation: async () => {
+      const c = taskManager.newConversation(os.homedir());
+      showDashboard();
+      try { dashboardWin?.webContents.send('focus-conversation', c.id); } catch { /* 窗口已销毁 */ }
+      return c.id;
+    },
+  });
+  applyPetSetting();
+  // KINET_METRICS=1 启动即开用量看板(e2e/截图验证用,平时无感)。
+  if (process.env.KINET_METRICS === '1') toggleMetricsWindow();
+
+  // Ctrl+Alt+Space on Windows (Cmd/Ctrl+Alt+Space cross-platform).
+  globalShortcut.register('CommandOrControl+Alt+Space', toggleQuick);
+
+  app.on('activate', () => showDashboard()); // mac Dock 点击:显示(或重建)主窗口
+}
+
 function showDashboard(): void {
+  // 门禁:锁定时一切"显示主窗"的入口(热键/Dock/宠物/second-instance)落到登录窗。
+  // Gate: while locked every "show main window" entry lands on the login window.
+  if (isAuthGateEnabled() && !isUnlocked()) { focusLoginWindow(); return; }
   if (!dashboardWin || dashboardWin.isDestroyed()) dashboardWin = createDashboard();
   if (dashboardWin.isMinimized()) dashboardWin.restore();
   dashboardWin.show();
@@ -1441,6 +1529,9 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    // 门禁:锁定时二次启动的焦点诉求落登录窗;否则照旧主窗。
+    // Gate: a second-launch focus request lands on the login window while locked.
+    if (isAuthGateEnabled() && !isUnlocked()) { focusLoginWindow(); return; }
     if (dashboardWin) {
       if (dashboardWin.isMinimized()) dashboardWin.restore();
       dashboardWin.focus();
@@ -1754,9 +1845,39 @@ if (!gotLock) {
         console.warn('cron dispatch failed', e);
       }
     });
-    startCronScheduler();
     createIpcDeps();
+    // ── 登录门禁(顺序关键):先装 IPC 闸门,213 个 handler 全部经包装注册(auth:* 白名单除外)──
+    // Auth gate (order matters): install the IPC gate BEFORE registering handlers so every
+    // one of them goes through the wrapper; only auth:* is whitelisted while locked.
+    initAuth({
+      hideMainWindows: () => hideDashboardForLock(),
+      showMainWindows: () => showDashboard(),
+      cancelAllTasks: () => { try { taskManager.cancelAll(); } catch { /* ignore */ } },
+      startGatedServices: () => startGatedServices(),
+      stopGatedServices: () => stopGatedServices(),
+      isQuitting: () => quitting,
+    });
+    initAuthHooks(); // onLocked/onUnlocked 桥 + 空闲自动锁巡检(30s)
+    installIpcGate();
+    registerAuthIpc();
     registerIpcModules();
+    // enabled → 锁定态启动:主窗/托盘/宠物/热键/服务器全部延后,登录窗接管首屏;
+    // 自动解锁令牌有效则静默放行(仅启动路径;手动锁定永不自动解,见 auth.ts)。
+    // enabled → locked boot: login window takes over; a valid auto-unlock token
+    // silently proceeds (boot path only — a manual lock never auto-unlocks).
+    if (isAuthGateEnabled()) {
+      if (tryAutoUnlock()) {
+        startGatedServices();
+        initMainWindowShell();
+      } else {
+        onUnlocked(initMainWindowShell); // 首次解锁 → 恢复完整 shell(服务恢复走 auth 的 unlock hook)
+        focusLoginWindow();
+        return; // 锁定态:whenReady 后续初始化全部跳过
+      }
+    } else {
+      startGatedServices();
+      initMainWindowShell();
+    }
     // P2-4: 完全访问守卫 —— 生物识别不可用时回退到强制确认弹窗(复用 confirm 桥,forcePrompt 绕过一切自动放行);
     // 授权到期 → 自动回落到开启前的安全档位并通知渲染层同步控件。
     setPrivilegeFallbackConfirm((reason) => confirm(reason, { source: 'other', forcePrompt: true }));
@@ -1784,61 +1905,14 @@ if (!gotLock) {
     mcp.setExternalScan(getSettings().mcpExternalScan !== false);
     mcp.setRemoteServers(getSettings().remoteMcpServers ?? []);
     mcp.connectAll(); // 后台连 MCP server(不阻塞首屏;Direct 引擎首轮会等 ≤2s)
-    // 如果 settings 里开启了本机 MCP Server,自动启动。
-    {
-      const s = getSettings();
-      if (s.localMcpServer?.enabled) {
-        localMcpServer.setTools(allTools());
-        localMcpServer.setToken(s.localMcpServer.token || '');
-        localMcpServer.start(s.localMcpServer.port, s.localMcpServer.token || '').catch((e) => {
-          console.warn('[mcp-server] 自启动失败:', e.message);
-        });
-      }
-      // 手机伴侣:settings 开启 + token 非空才自启(token 空则跳过,等用户在设置里生成)。
-      if (s.webRemote?.enabled && s.webRemote?.token) {
-        webCompanionServer.start(s.webRemote.port, s.webRemote.token).catch((e) => {
-          console.warn('[web-companion] 自启动失败:', e.message);
-        });
-      }
-    }
-    // 启动动画先出(读设置:kind=none 则跳过;内置款在 splash.ts,插件款走贡献点)。
-    // Splash first: frameless mini window; skipped when settings.splash.kind === 'none'.
-    createSplash();
-    dashboardWin = createDashboard();
-    tray = createTray();
-    // 桌面宠物:按设置启动;双击宠物 → 切换主窗(前台可见→收起,最小化/托盘/未建→还原置前)。
-    setPetOpenCallback(() => toggleDashboardFromPet());
-    // 宠物能力注入:会话快照/确认队列/发消息/停止/聚焦/新会话(宠物是常驻状态面板+入口)。
-    // Pet capabilities: snapshots, confirm queue, send/cancel/focus/new (the pet is a status panel + launcher).
-    setPetDeps({
-      conversations: () => taskManager.list().map((c) => ({
-        id: c.id, title: convTitle(c), status: c.status, running: c.status === 'running', updatedAt: c.updatedAt,
-      })),
-      pendingConfirms: () => pendingConfirms.size,
-      send: async (id, text) => {
-        try { await taskManager.sendDetached(id, text); return { ok: true }; }
-        catch (e) { return { ok: false, error: (e as Error)?.message ?? String(e) }; }
-      },
-      cancel: (id) => taskManager.cancel(id),
-      focusConversation: (id) => {
-        showDashboard();
-        try { dashboardWin?.webContents.send('focus-conversation', id); } catch { /* 窗口已销毁 */ }
-      },
-      newConversation: async () => {
-        const c = taskManager.newConversation(os.homedir());
-        showDashboard();
-        try { dashboardWin?.webContents.send('focus-conversation', c.id); } catch { /* 窗口已销毁 */ }
-        return c.id;
-      },
-    });
-    applyPetSetting();
-    // KINET_METRICS=1 启动即开用量看板(e2e/截图验证用,平时无感)。
-    if (process.env.KINET_METRICS === '1') toggleMetricsWindow();
-
-    // Ctrl+Alt+Space on Windows (Cmd/Ctrl+Alt+Space cross-platform).
-    globalShortcut.register('CommandOrControl+Alt+Space', toggleQuick);
-
-    app.on('activate', () => showDashboard()); // mac Dock 点击:显示(或重建)主窗口
+    // gated 服务(cron / 本机 MCP / 手机伴侣)收拢到 startGatedServices():解锁路径在门禁判定后启动,
+    // 锁定路径延后到解锁 hook —— 这些通道能绕过 TaskManager choke,锁定期间必须保持停止。
+    // Gated services consolidated in startGatedServices(): started after the gate decision
+    // when unlocked, deferred to the unlock hook while locked.
+    // 启动动画→主窗→托盘→宠物→热键→Dock 全部收进 initMainWindowShell()(见上方):
+    // 解锁路径立即建,锁定路径挂 onUnlocked 首次解锁时建 —— 锁定首屏只属于登录窗。
+    // Splash→dashboard→tray→pet→hotkey→dock all live in initMainWindowShell():
+    // built immediately when unlocked, deferred to first unlock when locked.
   });
 
   app.on('window-all-closed', () => {

@@ -131,11 +131,11 @@ function file(): string {
 // wecomBot.secret、wecomOA.corpsecret、feishuBot.appSecret、localMcpServer.token 全明文。
 // 现在所有凭据走同一对 enc/dec。safeStorage 不可用(极少数环境)时回退明文(向后兼容)。
 const ENC_PREFIX = '@enc:';
-function encStr(v: string): string {
+export function encStr(v: string): string {
   if (!v || v.startsWith(ENC_PREFIX) || !safeStorage.isEncryptionAvailable()) return v;
   return ENC_PREFIX + safeStorage.encryptString(v).toString('base64');
 }
-function decStr(v: string): string {
+export function decStr(v: string): string {
   if (typeof v !== 'string' || !v.startsWith(ENC_PREFIX) || !safeStorage.isEncryptionAvailable()) return v;
   try { return safeStorage.decryptString(Buffer.from(v.slice(ENC_PREFIX.length), 'base64')); } catch { return v; }
 }
@@ -163,6 +163,8 @@ export function getSettings(): AppSettings {
     if (s.feishuBot) s.feishuBot = { ...s.feishuBot, appSecret: decStr(s.feishuBot.appSecret) };
     if (s.localMcpServer) s.localMcpServer = { ...s.localMcpServer, token: decStr(s.localMcpServer.token) };
     if (s.webRemote) s.webRemote = { ...s.webRemote, token: decStr(s.webRemote.token) };
+    // 登录门禁:自动解锁令牌解密进内存
+    if (s.auth) s.auth = { ...s.auth, unlockTokenEnc: decStr(s.auth.unlockTokenEnc) };
     cache = s;
   } catch {
     cache = { ...DEFAULTS };
@@ -198,6 +200,8 @@ export function saveSettings(s: AppSettings): void {
   if (s.feishuBot) toWrite.feishuBot = { ...s.feishuBot, appSecret: encStr(s.feishuBot.appSecret) };
   if (s.localMcpServer) toWrite.localMcpServer = { ...s.localMcpServer, token: encStr(s.localMcpServer.token) };
   if (s.webRemote) toWrite.webRemote = { ...s.webRemote, token: encStr(s.webRemote.token) };
+  // 登录门禁:自动解锁令牌明文加密落盘(passHash/salt 本就是散列,不需再加密)
+  if (s.auth) toWrite.auth = { ...s.auth, unlockTokenEnc: encStr(s.auth.unlockTokenEnc) };
   // 0600:文件里是加密凭据,但仍不该让同机其它用户可读(实测默认 0644)。
   // Windows 忽略 mode 参数(ACL 体系),POSIX 生效。
   try { fs.chmodSync(file(), 0o600); } catch { /* 首次写前文件可能不存在,写完再试一次 */ }

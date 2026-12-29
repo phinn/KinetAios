@@ -485,6 +485,24 @@ export interface OtlpSettings {
   sampleRate: number;
 }
 
+// ── 登录门禁(P0:本地访问门禁)。enabled=true 时启动先过登录窗,未解锁期间
+// IPC 闸门只放行 auth.*,TaskManager 拒绝一切派发(cron/企微/飞书/伴侣全部被 choke)。
+// passHash/salt 为 scrypt 散列(明文密码永不落盘);unlockTokenHash 用于「自动解锁」
+// 令牌的校验,令牌明文经 safeStorage 加密存于 unlockTokenEnc(Keychain/DPAPI 背书)。
+// Auth gate settings. enabled=true → app boots into the login window; while locked,
+// the IPC gate only lets auth.* through and TaskManager refuses all dispatches.
+export interface AuthSettings {
+  enabled: boolean;
+  username: string;          // 记住的用户名(上次登录),明文,仅用于回填展示
+  passHash: string;          // scrypt 散列 hex;'' = 未设置密码
+  salt: string;              // scrypt 盐 hex
+  autoUnlock: boolean;       // 自动解锁(便利 vs 安全的显式取舍,默认关)
+  unlockTokenHash: string;   // 令牌 sha256 hex;'' = 未签发
+  unlockTokenEnc: string;    // safeStorage 加密的令牌明文(@enc: 前缀,同 settings 凭据通路)
+  lockOnIdleMin: number;     // 空闲自动锁定分钟数;0 = 不自动锁
+  lastLoginAt: number;       // 上次成功登录时间戳(展示用)
+}
+
 export type AppSettings = {
   apiKey: string;
   baseURL: string;
@@ -536,6 +554,7 @@ export type AppSettings = {
   embedModel: string;      // 'embedding-3' 等 OpenAI 兼容模型 id
   budget: BudgetAlert;     // 成本预算 / 熔断
   otlp?: OtlpSettings;     // P1-1:OTLP/HTTP 导出(可观测)
+  auth?: AuthSettings;     // 登录门禁(可选;enabled 才生效,缺省 = 无门禁)
   maxTurns: number;        // Direct 引擎单轮对话最大 ReAct 循环数(防 tool_call 死循环;0 = 无限)
   ollamaParallel: number;  // Ollama 同模型最大在途请求数(对齐服务端 OLLAMA_NUM_PARALLEL;1 = 串行,防 runner 复制)
   ollamaNumCtx: number;    // Ollama 每请求上下文窗口(KV cache 按 slot×num_ctx 预分配;0/缺省 = 32768)
@@ -1506,6 +1525,17 @@ export interface KinetAPI {
   checkUpdate(force?: boolean): Promise<UpdateInfo>;
   /** 本机应用版本(package.json version) */
   getAppVersion(): Promise<string>;
+  // ── 登录门禁(auth):主进程 IPC 闸门白名单,锁定期间仅此组可用 ──
+  /** 当前锁定状态 + 记住的用户名 + 防爆破剩余等待(auth:status) */
+  authStatus(): Promise<{ locked: boolean; username: string; enabled: boolean; retryInMs: number; autoUnlockTried?: boolean; autoUnlockOk?: boolean }>;
+  /** 口令登录(auth:login)。失败含 retryInMs;成功后 main 走解锁恢复流程 */
+  authLogin(username: string, password: string): Promise<{ ok: boolean; error?: string; retryInMs?: number }>;
+  /** 锁定(auth:lock):立即回登录窗,杀运行中任务 */
+  authLock(): Promise<{ ok: boolean }>;
+  /** 设置新凭据(auth:setup;首次启用或改密)。password 空 = 关闭门禁 */
+  authSetup(opts: { enabled: boolean; username?: string; password?: string; lockOnIdleMin?: number }): Promise<{ ok: boolean; error?: string }>;
+  /** 自动解锁开关(auth:auto-unlock;签发/吊销令牌)。on=true 签发并落 safeStorage */
+  authAutoUnlock(on: boolean): Promise<{ ok: boolean; error?: string }>;
   /** 启动静默检查发现新版本时推送(每次启动最多推一次) */
   onUpdateAvailable(cb: (info: UpdateInfo) => void): void;
   listDir(absPath: string): Promise<{ ok: boolean; entries?: DirEntry[]; error?: string }>;

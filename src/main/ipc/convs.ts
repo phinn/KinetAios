@@ -155,6 +155,12 @@ export function register(): void {
     s.goalMaxCostUSD = norm(s.goalMaxCostUSD, 0);
     s.goalFailover5hEnabled = Boolean(s.goalFailover5hEnabled);
     s.goalFailover5hPct = Math.min(100, Math.max(50, Math.floor(norm(s.goalFailover5hPct, 100))));
+    // 登录门禁:凭据只走 auth:setup 专用通道,整包保存一律剥离(渲染层拿着旧内存快照
+    // 稍后保存时会把 main 侧刚写入的 passHash 冲回旧值)。锁定开关也走 auth:setup。
+    // Auth credentials only change via the auth:setup channel; the bulk
+    // save-settings path strips the auth block so a stale renderer snapshot
+    // can never clobber freshly-written credentials.
+    delete (s as Partial<typeof s> & { auth?: unknown }).auth;
     saveSettings(s);
     if (guarded.blocked.length) {
       const names = guarded.blocked.map(() => '沙箱').join(' / ');

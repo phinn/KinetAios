@@ -27,6 +27,7 @@ import { decideFailureResponse, pushFailureDirective, cooldownTool, clearFailure
 import { runMemorySleep } from './memory-sleep';
 import { failureDigest, repeatedFailurePatterns, patternLesson } from './lesson-signal';
 import { applyV5UserRejection } from './V5';
+import { isAuthGateEnabled, isUnlocked } from './auth';
 
 // P1: 主进程同时驻留 turns 的会话上限(单 conv turns 可达 25MB,8 个 ≈ 最坏 200MB 封顶)
 const MAIN_TURNS_LRU_MAX = 8;
@@ -637,6 +638,13 @@ export class TaskManager {
   }
 
   private async sendCore(id: string, text: string, detach: boolean): Promise<void> {
+    // ── 登录门禁 choke:锁定期间一切派发(cron/企微/飞书/语音/渲染层)在此统一拒绝 ──
+    // Auth-gate choke: while locked, EVERY dispatch path (cron, WeCom, Feishu,
+    // voice, renderer) is rejected here. cron/wecom/feishu bypass the renderer
+    // IPC gate entirely — this is the only point they all funnel through.
+    if (isAuthGateEnabled() && !isUnlocked()) {
+      throw new Error('kinet:locked');
+    }
     const conv = this.convs.get(id);
     if (!conv) return;
     this.ensureTurns(id); // 懒加载:engine 读 lastTurn.prompt,turns 必须先就位
