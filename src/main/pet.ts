@@ -21,6 +21,7 @@ import { app, BrowserWindow, Menu, clipboard, desktopCapturer, ipcMain, screen }
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSettings, saveSettings } from './settings';
+import { isAuthGateEnabled, isUnlocked, focusLoginWindow } from './auth';
 import { t } from '../shared/i18n';
 
 // 宠物窗尺寸(与 renderer/pet.ts 的 SVG viewBox 对齐;改尺寸必须同步改渲染层 CSS)。
@@ -207,6 +208,9 @@ export function hidePet(): void {
 
 /** 宠物开关:开 → 显示,关 → 隐藏。Toggle the pet on/off. */
 export function togglePet(): void {
+  // 门禁:锁定时宠物不显形(锁定 hook 已 hidePet;这里是托盘等其它入口的再入守卫)。
+  // Gate: pet stays hidden while locked — tray is a direct caller that bypasses IPC.
+  if (isAuthGateEnabled() && !isUnlocked()) { focusLoginWindow(); return; }
   if (isPetVisible()) hidePet();
   else showPet();
 }

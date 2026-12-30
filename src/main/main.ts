@@ -174,6 +174,9 @@ const CONFIRM_TIMEOUT_MS = 300_000;
 function privacyConfirm(msg: string): Promise<boolean> {
   const win = dashboardWin;
   if (!win || win.isDestroyed()) return Promise.resolve(false);
+  // 门禁:锁定态不创建 pending —— 三桥统一创建端闸(drain 后残留任务再发起也拿不到放行通道)。
+  // Gate: no pending while locked — creation-side interception on all three decision bridges.
+  if (isAuthGateEnabled() && !isUnlocked()) return Promise.resolve(false);
   const id = `pg${process.pid}_${privacySeq++}`;
   win.webContents.send('privacy-request', { id, msg });
   return new Promise((resolve) => {
@@ -204,7 +207,16 @@ function shellTrustStat(): ReturnType<typeof findToolStat> {
   return stat;
 }
 
+// 登录门禁:锁定时把挂起决策桥全部按拒绝解脱(confirmConfirms 已含隐私闸)。
+// Gate lock: deny every parked decision bridge (drainConfirms already covers privacy).
+function drainPendingBridgesForLock(): void {
+  drainConfirms();
+  drainAsks();
+}
+
 async function confirm(cmd: string, meta?: ConfirmMeta): Promise<boolean> {
+  // 门禁:锁定态 shell confirm 一律拒绝(创建端闸;同步 drain 语义一致)。
+  if (isAuthGateEnabled() && !isUnlocked()) return false;
   const s = getSettings();
   const raw = (meta?.rawCmd ?? cmd).trim();
   // P2-4: 强制确认只剩 forcePrompt(沙箱完全访问守卫自身的二次确认弹窗)。
@@ -386,6 +398,8 @@ function requestAsk(payload: {
 }): Promise<string> {
   const win = dashboardWin;
   if (!win || win.isDestroyed()) return Promise.reject(new Error('dashboard window unavailable'));
+  // 门禁:锁定态 ask 桥不可用(创建端闸,与 confirm/privacy 同批)。
+  if (isAuthGateEnabled() && !isUnlocked()) return Promise.reject(new Error('locked'));
   const id = `a${process.pid}_${askSeq++}`;
   win.webContents.send('ask-request', { id, ...payload, multiSelect: !!payload.multiSelect });
   // 超时/中止解脱时统一走这里:删 resolver + 通知 renderer 关卡(防卡片残留锁焦点)
@@ -866,6 +880,9 @@ function createQuick(): BrowserWindow {
 }
 
 function toggleQuick(): void {
+  // 门禁:锁定时 quick 面板不开 —— 它是可输入可执行的全局入口(热键/托盘直达,不过 IPC)。
+  // Gate: the quick panel is an input/executing global surface — never open while locked.
+  if (isAuthGateEnabled() && !isUnlocked()) { focusLoginWindow(); return; }
   if (quickWin && !quickWin.isDestroyed()) {
     quickWin.close();
     return;
@@ -896,6 +913,8 @@ function createMetricsWindow(): BrowserWindow {
   return win;
 }
 function toggleMetricsWindow(): void {
+  // 门禁:锁定时用量看板不开(托盘直达,不过 IPC;会显示成本/token 遥测)。
+  if (isAuthGateEnabled() && !isUnlocked()) { focusLoginWindow(); return; }
   if (metricsWin && !metricsWin.isDestroyed()) {
     metricsWin.focus();
     return;
@@ -1261,8 +1280,8 @@ function makeTrayIcon() {
 
 /** 锁定时隐藏全部主窗与宠物(登录窗由 auth.ts 负责)。 */
 function hideDashboardForLock(): void {
-  for (const w of [dashboardWin, quickWin, metricsWin, filesWin, arenaWin]) {
-    try { if (w && !w.isDestroyed()) w.hide(); } catch { /* destroyed */ }
+  for (const w of [dashboardWin, quickWin, metricsWin, filesWin, arenaWin, memoryGraphWin]) {
+    try { if (w && !w.isDestroyed()) { w.webContents.closeDevTools(); w.hide(); } } catch { /* destroyed */ }
   }
   try { hidePet(); } catch { /* 未启用 */ }
 }
@@ -1691,6 +1710,10 @@ if (!gotLock) {
     Menu.setApplicationMenu(null);
     // 注册 DevTools 切换快捷键(macOS: Cmd+Option+I, Windows: Ctrl+Shift+I)
     globalShortcut.register('CommandOrControl+Shift+I', () => {
+      // 门禁:锁定时 DevTools 必须不可用 —— 物理接触者可借 login 窗的 DevTools
+      // 调白名单通道探测/尝试,且 detach 窗口不受 hideMainWindows 约束会常驻泄屏。
+      // Gate: DevTools is fully unavailable while locked (login window must not expose it).
+      if (isAuthGateEnabled() && !isUnlocked()) return;
       const win = BrowserWindow.getFocusedWindow();
       if (win) {
         if (win.webContents.isDevToolsOpened()) win.webContents.closeDevTools();
@@ -1853,6 +1876,7 @@ if (!gotLock) {
       hideMainWindows: () => hideDashboardForLock(),
       showMainWindows: () => showDashboard(),
       cancelAllTasks: () => { try { taskManager.cancelAll(); } catch { /* ignore */ } },
+      drainPendingBridges: () => { try { drainPendingBridgesForLock(); } catch { /* ignore */ } },
       startGatedServices: () => startGatedServices(),
       stopGatedServices: () => stopGatedServices(),
       isQuitting: () => quitting,
