@@ -82,6 +82,14 @@ const unlockHooks: Array<() => void> = [];
 const lockHooks: Array<() => void> = [];
 let lastActivity = Date.now();
 
+// 闸门判定:门禁启用且当前锁定 → 拦截。未启用门禁时恒 false(闸门对普通用户零影响)。
+// Gate decision: intercept only when the gate is enabled AND currently locked.
+// A disabled gate NEVER intercepts (guards the boot-order regression where the
+// flag defaults to unlocked=false and would brick the app without the gate).
+export function shouldIntercept(gateEnabled: boolean): boolean {
+  return gateEnabled && !unlocked;
+}
+
 export function isUnlocked(): boolean { return unlocked; }
 
 /** 解锁(幂等):置状态 + 触发一次性 hooks(resume dashboard/服务)。 */

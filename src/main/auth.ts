@@ -4,13 +4,14 @@
 // second-instance focus login; localMcp + webCompanion servers are STOPPED
 // while locked (their tool calls bypass TaskManager and would run shell).
 // 纯状态机在 auth-state.ts(可单测);本文件只做 electron 接线。
-import { app, BrowserWindow, ipcMain, safeStorage } from 'electron';
+import { app, BrowserWindow, ipcMain, safeStorage, shell } from 'electron';
 import path from 'node:path';
 import { getSettings, saveSettings, encStr, decStr } from './settings';
 import {
   isUnlocked as stateIsUnlocked, unlockNow, lockNow, onUnlocked as stateOnUnlocked, onLocked,
   canAttempt, recordFail, resetThrottle, newThrottle, ThrottleState,
   touchActivity, shouldAutoLock, verifyPassword, mintUnlockToken, verifyUnlockToken,
+  shouldIntercept,
 } from './auth-state';
 // 供 main.ts 判定门禁态(本地以 state* 别名持有,原名单独再导出)
 // Re-export for main.ts (kept under state* aliases locally to avoid shadowing).
@@ -23,6 +24,7 @@ export interface AuthDeps {
   hideMainWindows(): void;      // 锁定时藏起 dashboard/quick/files/metrics/arena/宠物
   showMainWindows(): void;      // 手动锁定后解锁 → 恢复显示(boot 路径窗口尚不存在,no-op)
   cancelAllTasks(): void;       // taskManager.cancelAll():锁定即停所有运行中 agent
+  drainPendingBridges(): void;  // 锁定时按拒绝解脱挂起的 confirm/ask/privacy resolver(防 Promise 悬空)
   startGatedServices(): void;   // cron + localMcpServer + webCompanion(解锁后恢复)
   stopGatedServices(): void;    // 同上三者的停(锁定时;localMcp/webCompanion 可绕过 TaskManager,必须停)
   isQuitting(): boolean;
@@ -35,6 +37,26 @@ const throttle: ThrottleState = newThrottle();
 
 // ── 登录窗 ──
 let loginWin: BrowserWindow | null = null;
+
+// 登录窗导航防护:与 main.ts 的 hardenWindowNav 同策略(window-open 一律拒、
+// 整窗导航只放行自身 login.html;外链转系统浏览器)。auth.ts 不 import main.ts(防循环),
+// 这里内联一份最小实现 —— 登录窗是锁定态唯一暴露面,钓鱼跳转面必须封死。
+// Login window nav hardening: same policy as hardenWindowNav; inlined to avoid
+// a circular import — the login window is the only exposed surface while locked.
+function hardenLoginWindowNav(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // 右键菜单一并禁掉:默认菜单含 Inspect,会给锁定态留一个 DevTools 面(试密码/探测白名单通道)。
+  // Kill the default context menu too: it has Inspect — an unneeded DevTools surface while locked.
+  win.webContents.on('context-menu', (e) => e.preventDefault());
+  win.webContents.on('will-navigate', (e, url) => {
+    if (url.startsWith('file:')) return; // 自身 login.html 放行
+    e.preventDefault();
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'http:' || u.protocol === 'https:') void shell.openExternal(u.href);
+    } catch { /* 非法 URL → 静默拒绝 */ }
+  });
+}
 
 function createLoginWindow(allowAutoUnlock: boolean): void {
   if (loginWin && !loginWin.isDestroyed()) { loginWin.focus(); return; }
@@ -51,6 +73,7 @@ function createLoginWindow(allowAutoUnlock: boolean): void {
   });
   loginWin.once('ready-to-show', () => loginWin?.show());
   loginWin.loadFile(path.join(__dirname, '..', 'renderer', 'login.html'));
+  hardenLoginWindowNav(loginWin); // 锁定态唯一暴露面:封 window-open / 整窗跳转
   // 锁定状态下关登录窗 = 用户要退出(不留一个无门禁后台进程)。
   // Closing the login window while locked → quit the app (no unlocked background leftover).
   loginWin.on('closed', () => {
@@ -87,6 +110,7 @@ export function tryAutoUnlock(): boolean {
 export function doLock(): void {
   if (!stateIsUnlocked()) return;
   try { deps?.cancelAllTasks(); } catch { /* 无任务 */ }
+  try { deps?.drainPendingBridges(); } catch { /* 无挂起决策 */ }
   try { deps?.stopGatedServices(); } catch { /* 服务未启 */ }
   lockNow(); // 触发 hook:藏主窗 + 出登录窗
 }
@@ -118,12 +142,27 @@ export function initAuthHooks(): void {
   if (idleTimer && typeof idleTimer === 'object' && 'unref' in idleTimer) (idleTimer as NodeJS.Timeout).unref?.();
 }
 
-// ── IPC 全量闸门:包住 ipcMain.handle,锁定期间白名单外一律拒绝 ──
-// Global IPC gate: wraps ipcMain.handle; while locked everything outside the
-// allow-list throws. Renderer holds no Node, so this IS the only doorway.
-const AUTH_ALLOW = new Set([
-  'auth:status', 'auth:login', 'auth:lock', 'auth:setup', 'auth:auto-unlock',
+// ── IPC 全量闸门:双层 —— handle(注册侧包装)+ emit(派发侧包装)──
+// ① ipcMain.handle 注册侧包装:注册先后无关,所有 invoke 通道都过闸。
+// ② ipcMain.emit 派发侧包装:.on 单向通道(confirm-response / pet-* / renderer-heartbeat 等)
+//    有的是模块 import 顶层就注册,先于闸门安装 —— 只包注册函数罩不住已注册的监听器,
+//    必须在派发侧拦(消息到达 = ipcMain.emit(channel, event, ...)),注册时序彻底无关。
+// Global IPC gate, two layers: handle-wrapper at registration + emit-wrapper at dispatch
+// (some .on channels are registered at module top-level, BEFORE the gate installs —
+// dispatch-side interception is the only order-independent choke point).
+// 锁定期白名单:invoke 仅 auth 状态/登录/锁定(改密与令牌签发必须先解锁,
+// 否则已控渲染层可借 auth:setup 直接改凭据 = 绕过门禁);单向通道仅心跳遥测。
+const AUTH_ALLOW = new Set(['auth:status', 'auth:login', 'auth:lock']);
+const AUTH_ALLOW_UNLOCKED = new Set(['auth:setup', 'auth:auto-unlock']); // 文档用:这两个必须先解锁才能改(见上方注释)
+const ON_ALLOW = new Set([
+  'renderer-heartbeat', // 显式放行(可读性;实际它经 '-ipc-message' 总线到达,见下)
 ]);
+// Electron 内部总线前缀:C++ IpcDispatcher 以 EmitWithoutEvent("-ipc-message"/"-ipc-invoke", ...)
+// 进入 JS 层,内部通道一律以 '-' 开头。总线本身只是路由壳(真实通道名在参数里),必须放行 ——
+// 否则锁定时连 auth:login 的 invoke 都到不了 handler(登录死锁)。
+// 真正的闸:①invoke 走 handle 包装(_invokeHandlers 里存的就是包装函数,C++ 直取也拦得住);
+// ②on 单向通道锁定态风险已由「锁定即 drain 三张 pending 表 + 下游函数(showDashboard/toggle* )各自带闸」覆盖。
+const INTERNAL_PREFIX = '-';
 const origHandle = ipcMain.handle.bind(ipcMain);
 let gateInstalled = false;
 
@@ -133,10 +172,20 @@ export function installIpcGate(): void {
   (ipcMain as unknown as { handle: (ch: string, fn: unknown) => void }).handle = (ch: string, fn: unknown) => {
     if (AUTH_ALLOW.has(ch)) return origHandle(ch, fn as never);
     return origHandle(ch, async (...args: unknown[]) => {
-      if (!stateIsUnlocked()) throw new Error('kinet:locked'); // 渲染层按 locked 弹登录/禁用交互
+      if (shouldIntercept(isAuthGateEnabled())) {
+        throw new Error('kinet:locked'); // 渲染层按 locked 弹登录/禁用交互;auth:setup/auto-unlock 也在内(改密必须先解锁)
+      }
       touchActivity(); // 用户驱动的调用 = 活动心跳(喂空闲自动锁)
       return await (fn as (...a: unknown[]) => unknown)(...args);
     });
+  };
+  // 派发侧:门禁启用且锁定时吞掉非 Electron 内部总线('-' 前缀)的单向事件。
+  // 注意 invoke/on 都以 '-ipc-*' 总线到达,这里放行总线;invoke 的真实拦截在 handle 包装层。
+  const origEmit = ipcMain.emit.bind(ipcMain);
+  (ipcMain as unknown as { emit: (ch: string, ...a: unknown[]) => boolean }).emit = (ch: string, ...a: unknown[]) => {
+    if (!shouldIntercept(isAuthGateEnabled())) return origEmit(ch, ...a);
+    if (ON_ALLOW.has(ch) || ch.startsWith(INTERNAL_PREFIX)) return origEmit(ch, ...a);
+    return false; // 锁定:非白名单直达事件丢弃(防御纵深;真实通道都经总线,不受影响)
   };
 }
 

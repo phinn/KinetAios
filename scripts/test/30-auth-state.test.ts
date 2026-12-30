@@ -8,6 +8,7 @@ import {
   canAttempt, recordFail, resetThrottle, newThrottle,
   shouldAutoLock, mintUnlockToken, verifyUnlockToken,
   unlockNow, lockNow, isUnlocked, onUnlocked, onLocked,
+  shouldIntercept,
 } from '../../src/main/auth-state';
 
 test('scrypt 往返:正确/错误/异形输入', () => {
@@ -33,6 +34,16 @@ test('防爆破:5 连败锁定,重置放行', () => {
   assert.ok(!g.ok && (g.retryInMs ?? 0) > 0, '5 连败后应锁定且带等待时间');
   resetThrottle(t);
   assert.ok(canAttempt(t).ok, '重置后应放行');
+});
+
+test('闸门判定:未启用门禁永不拦截(启动顺序回归),锁定才拦', () => {
+  unlockNow();
+  assert.ok(!shouldIntercept(false), '门禁未启用 → 永不拦截(即便状态机初始为锁定)');
+  assert.ok(!shouldIntercept(true), '门禁启用但已解锁 → 不拦');
+  lockNow();
+  assert.ok(shouldIntercept(true), '门禁启用且锁定 → 拦');
+  assert.ok(!shouldIntercept(false), '门禁未启用且锁定(异常态)→ 仍不拦');
+  unlockNow();
 });
 
 test('空闲自动锁:0=永不,阈值判定正确', () => {
