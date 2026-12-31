@@ -1616,7 +1616,9 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
 .ch-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 
 /* ── 标题行 ── */
-.ch-title { padding-bottom: 2px; }
+.ch-title { padding-bottom: 2px; width: 100%; }
+.ch-title .ch-id { flex: 0 1 auto; min-width: 0; }
+.ch-title .ch-id .t { max-width: 28ch; }
 .ch-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .ch-title .t { font-weight: 600; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ch-title .stat { font-size: var(--fs-md); color: var(--text-dim); white-space: nowrap; }
@@ -1667,8 +1669,8 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
 .ch-cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ch-cwd-icon { display: inline-flex; color: var(--text-faint); flex-shrink: 0; }
 .ch-cwd-name { font-family: ui-monospace, "Cascadia Code", monospace; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.ch-cwd-pick { display: none; padding: 3px; border-radius: var(--r-sm); color: var(--text-faint); flex-shrink: 0; }
-.ch-cwd:hover .ch-cwd-pick, .ch-cwd-pick:focus-visible { display: inline-flex; }
+.ch-cwd-pick { display: none; padding: 3px; border-radius: var(--r-sm); color: var(--text-faint); flex-shrink: 0; margin-left: -4px; }
+.ch-env:hover .ch-cwd-pick, .ch-cwd-pick:focus-visible, .ch-cwd.is-editing ~ .ch-cwd-pick { display: inline-flex; }
 .ch-cwd-pick:hover { color: var(--text); background: var(--bg-elev); }
 .ch-env-sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; margin: 0 4px; }
 
@@ -2972,11 +2974,8 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
   transition-delay: 0s;
 }
 .adv-row { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; }
-.adv-row-profile:has(.js-hidden) { display: none; }
 .adv-lbl { font-size: var(--fs-sm); color: var(--text-dim); white-space: nowrap; }
 .adv-pop .model-pill { width: 100%; min-width: 0; max-width: none; background: var(--bg-input); border-color: var(--border); color: var(--text); }
-.adv-pop .btn-balance { width: auto; height: 26px; gap: 6px; padding: 0 10px; justify-self: start; font-size: var(--fs-sm); border-color: var(--border); }
-.adv-pop .balance-pop { position: static; margin-top: 2px; }
 .composer-bar .tool .lbl { display: none; }
 .composer-bar .model-pill { flex: 0 1 auto; min-width: 80px; max-width: 160px; font-size: var(--fs-md); padding: 3px 8px; border-radius: var(--r-xl); border-color: transparent; background: transparent; font-family: ui-monospace, "Cascadia Code", monospace; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; height: 24px; line-height: 18px; font-variant-numeric: tabular-nums; transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
 /* 平权化:model/ctx 两个 pill 默认无框,hover 浮现 chip,与右区幽灵化节奏统一 */
