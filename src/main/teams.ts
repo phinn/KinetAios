@@ -248,8 +248,9 @@ export async function runMember(opts: {
       signal: ac.signal,
       // OPT-14: member 轮数显式封顶(此前不传 → 吃用户全局 0=无限)
       maxTurns: subagentMaxTurnsOpt(limits),
-      // 团队进化 3:成员工具集本就小且角色专用(浏览器/截图/写文件),不做懒加载折叠 —— 全部直接可见
-      lazyTools: false,
+      // B 方案:成员也统一走 AgentLoop 的 planToolset 懒加载计划(不再固定关闭)——
+      // 只读角色包工具少(低于阈值)自动全量可见;visual 等大工具包按目录折叠,成员经
+      // tool_search / tool_help 启用所需工具,与主 agent / 子 agent 行为一致。
       onEvent: wrappedOnEvent,
     });
     answer = out

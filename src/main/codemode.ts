@@ -22,6 +22,8 @@ import * as os from 'os';
 import type { Tool, ToolCtx } from './tools';
 // 引导文案受 settings.codemodeNudgeEnabled 控制(关掉 → 回落旧文案)。settings 不反向依赖本模块,无环。
 import { getSettings } from './settings';
+// A 方案:嵌套工具声明也走工具目录口径(核心给完整签名,扩展只给分组名字索引)。
+import { planToolset, TOOL_GROUP_LABELS, type ToolGroup } from './tool-catalog';
 
 // ── 类型(与 pi-codemode 解耦的本地最小形状,避免 CJS 侧顶层 type import 编译问题)──
 interface CodemodeCallLog { name: string; status: string; durationMs: number }
@@ -108,9 +110,12 @@ function toCodemodeTools(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let declCache: { key: string; text: string } | null = null;
 
-/** 给 system prompt 的 codemode 指南 + 嵌套工具声明(供 v2 引擎拼 prompt)。 */
-export function codemodePromptSection(tools: readonly Tool[]): string {
-  kickWarm(tools);
+/** 给 system prompt 的 codemode 指南 + 嵌套工具声明(供 v2 引擎拼 prompt)。
+ *  opts.lazy 缺省跟随 settings.lazyToolLoading:开 → 声明只展开核心工具签名,
+ *  扩展工具按组给名字索引(实测 139 个内置工具从 ~29k 字符压到 ~3k 字符)。 */
+export function codemodePromptSection(tools: readonly Tool[], opts?: { lazy?: boolean }): string {
+  const lazy = lazyDeclEnabled(opts);
+  kickWarm(tools, lazy);
   // 开关 settings.codemodeNudgeEnabled:关掉时回落到「只介绍工具、不引导」的旧文案。
   // 旧文案里那句「3~5 个同构只读调用直接同轮并行即可」实测是把使用率按到 1.5% 的主因
   // (它把 codemode 定位成"超过 5 个才用"的例外工具),所以默认换成按数量判定的正向规则。
@@ -151,35 +156,71 @@ ${decision}
   并行的多个确认弹窗只会保留最后一个、其余自动拒绝 —— 并行发写工具等于全部被拒
 - 脚本中途失败/超时,本次已写入的 store() 不会落盘(宿主契约),别依赖"先存一半再出错"
 - 返回值务必精炼:对象/数组/短文本。不要 return 整个原始工具输出(那等于白干)`;
-  return head + `\n\n## 嵌套工具声明(TypeScript 签名)\n\n\`\`\`ts\n${codemodeDeclarations(tools)}\n\`\`\``;
+  return head + `\n\n## 嵌套工具声明(TypeScript 签名)\n\n\`\`\`ts\n${codemodeDeclarations(tools, lazy)}\n\`\`\``;
 }
 
 // 首次构建 prompt 时模块多半还没加载完(ESM 动态 import ~100ms)→ 触发一次后台预热:
 // 加载完成后下一轮 run 的 systemPrompt 就带上完整 TS 签名(带工具集 key,变化时自动重渲染)。
 // Kick off a background warm-up on first prompt build; the next turn gets full TS signatures.
 let warmKicked = false;
-function kickWarm(tools: readonly Tool[]): void {
+function kickWarm(tools: readonly Tool[], lazy: boolean): void {
   if (warmKicked) return;
   warmKicked = true;
-  void warmCodemode(tools);
+  void warmCodemode(tools, { lazy });
 }
 
-/** renderDeclarations 的带缓存包装(工具集 key = 名字+描述长度哈希;模块未加载时给名字清单)。 */
+function lazyDeclEnabled(opts?: { lazy?: boolean }): boolean {
+  if (typeof opts?.lazy === 'boolean') return opts.lazy;
+  return getSettings().lazyToolLoading !== false;
+}
+
+/** 紧凑索引 hash(djb2):只用来做缓存 key,不参与展示。 */
+function hashStr(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * 声明拆分(懒加载口径):
+ * - 全量模式 / 工具集太小不够懒加载阈值 → full = 全部工具,index = ''(行为与旧版一致);
+ * - 懒加载模式 → full = 核心工具(CORE_TOOL_NAMES),index = 扩展工具分组名字索引。
+ * 扩展工具虽不展开签名,但仍在嵌套工具表里(tools.<name> 可直接调),只是省掉 schema 文本。
+ */
+function splitDeclarations(tools: readonly Tool[], lazy: boolean): { full: Tool[]; index: string; mode: string } {
+  const list = tools.filter((t) => t.name !== 'codemode');
+  if (!lazy) return { full: list, index: '', mode: 'full' };
+  const plan = planToolset(list, { lazy: true });
+  if (!plan.lazy) return { full: list, index: '', mode: 'full' };
+  const full = plan.catalog.core.filter((t) => t.name !== 'codemode');
+  const lines: string[] = [];
+  for (const [group, names] of Object.entries(plan.catalog.groups)) {
+    if (!names.length) continue;
+    lines.push(`// ${group} ${TOOL_GROUP_LABELS[group as ToolGroup] ?? group}(${names.length}): ${names.join(', ')}`);
+  }
+  const index = `\n\n// ── 扩展工具索引(未展开完整签名,节省上下文)──\n` +
+    `// 上面没有的工具仍可直接 \`tools.<工具名>(参数)\` 调用;需要参数说明时先(在脚本外)调用 tool_help({ name }) 查看 schema。\n` +
+    lines.join('\n');
+  return { full, index, mode: 'lazy' };
+}
+
+/** renderDeclarations 的带缓存包装(工具集 key = 模式 + 名字与描述长度哈希;模块未加载时给名字清单)。 */
 // ponytail: key 用名字+描述长度而非内容哈希 —— MCP 工具热更描述且长度恰好不变时会用旧签名
 // (后果仅限 prompt 略旧,参数 schema 同源)。升级路径:换 djb2 内容哈希。
-function codemodeDeclarations(tools: readonly Tool[]): string {
-  const key = tools.filter((t) => t.name !== 'codemode').map((t) => t.name + ':' + t.description.length).join('|');
+function codemodeDeclarations(tools: readonly Tool[], lazy: boolean): string {
+  const { full, index, mode } = splitDeclarations(tools, lazy);
+  const key = mode + '|' + full.map((t) => t.name + ':' + t.description.length).join('|') + (index ? '|' + hashStr(index) : '');
   if (declCache && declCache.key === key) return declCache.text;
   // 模块还没加载好(预热未跑/失败)→ 降级为纯名字清单,不阻塞 prompt 构建。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const pi = piMod as any;
-  if (!pi) return `可用工具:${namesList(tools)}`;
+  if (!pi) return `可用工具:${namesList(full)}${index}`;
   try {
-    const text = pi.renderDeclarations({ tools: adaptedForDecl(tools) });
+    const text = pi.renderDeclarations({ tools: adaptedForDecl(full) }) + index;
     declCache = { key, text };
     return text;
   } catch {
-    return `可用工具:${namesList(tools)}`;
+    return `可用工具:${namesList(full)}${index}`;
   }
 }
 
@@ -193,13 +234,11 @@ function adaptedForDecl(tools: readonly Tool[]): Array<Pick<Tool, 'name' | 'desc
 }
 
 /** 预热:拉模块 + 填声明缓存(引擎 idle 时调用,首次 codemode 调用更快)。失败静默。 */
-export async function warmCodemode(tools: readonly Tool[]): Promise<void> {
+export async function warmCodemode(tools: readonly Tool[], opts?: { lazy?: boolean }): Promise<void> {
   try {
     if (!piMod) piMod = await dynImport();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const pi = piMod as any;
-    const key = tools.filter((t) => t.name !== 'codemode').map((t) => t.name + ':' + t.description.length).join('|');
-    declCache = { key, text: pi.renderDeclarations({ tools: adaptedForDecl(tools) }) };
+    declCache = null;
+    codemodeDeclarations(tools, lazyDeclEnabled(opts));
   } catch { /* 环境缺包时不打扰主流程 */ }
 }
 

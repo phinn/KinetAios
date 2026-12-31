@@ -184,17 +184,26 @@ test('非 git 仓库 / 无 teamId:dev 成员退回只读(不创建 worktree,不�
   assert.ok(String(c2[0]!.messages[0]?.content ?? '').includes('无法隔离工作区'));
 });
 
-test('visual 角色(visual-designer)拿到浏览器/截图工具;copywriter 仍是纯只读', async () => {
+test('visual 角色(visual-designer)工具包走目录懒加载:首轮核心+检索,tool_search 后拿到截图/浏览器工具;copywriter 仍是纯只读', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kinet-team-vis-'));
-  const { provider, calls } = makeProvider([{ content: '视觉方案:...' }]);
+  // B 方案后成员统一走 planToolset:visual 包扩展工具多 → 首轮只暴露核心只读 + tool_search/tool_help,
+  // 模型经两次 tool_search 启用截图/浏览器工具后,下一轮 toolDefs 就能看到它们。
+  const { provider, calls } = makeProvider([
+    { tool: { name: 'tool_search', args: { query: 'screenshot' } } },
+    { tool: { name: 'tool_search', args: { query: 'browser_navigate' } } },
+    { content: '视觉方案:...' },
+  ]);
   await runMember({
     member: makeMember('t-vis', 'visual-designer', 'designer'),
     userMessage: '看一眼首页',
     runOpts: baseRunOpts(provider, dir, 't-vis'),
   });
   const visTools = calls[0]!.toolNames;
-  assert.ok(visTools.includes('screenshot') && visTools.includes('browser_navigate'), 'visual 角色应有截图/浏览器');
+  assert.ok(visTools.includes('tool_search') && visTools.includes('read_file'), 'visual 成员首轮含核心只读 + tool_search');
+  assert.ok(!visTools.includes('screenshot') && !visTools.includes('browser_navigate'), 'visual 专属工具初始收进目录(不再一次性全量暴露)');
   assert.ok(!visTools.includes('write_file') && !visTools.includes('shell'));
+  const after = calls[calls.length - 1]!.toolNames;
+  assert.ok(after.includes('screenshot') && after.includes('browser_navigate'), 'tool_search 后 visual 专属工具启用并暴露给模型');
   assert.ok(String(calls[0]!.messages[0]?.content ?? '').includes('角色设定:视觉设计'));
 
   const { provider: p2, calls: c2 } = makeProvider([{ content: '文案' }]);

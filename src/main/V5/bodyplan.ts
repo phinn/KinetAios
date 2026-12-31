@@ -14,6 +14,9 @@ import { type Genome, type DeathCause, type ExpressedBody, cloneGenome, INTENT_T
 import { toolTelemetryOf } from '../tool-telemetry';
 import type { TraceStep } from './phylum-types';
 import { checkAssertions } from './express';
+// B 方案:V5 也走统一工具目录(与 AgentLoop 同一条 planToolset 入口),不再绕过懒加载。
+import { planToolset } from '../tool-catalog';
+import { getSettings } from '../settings';
 import { parseExitCode } from '../assertions';
 import type { AssertionGene } from './phylum-types';
 
@@ -57,6 +60,8 @@ export interface BodyPlanOpts {
   systemSuffix?: string;
   /** 工具执行上下文(convId/turnId 等身份信息)。confirm 仍走个体语义(默认自动放行)。 */
   toolCtx?: Partial<ToolCtx>;
+  /** 按需工具检索(核心常驻 + 扩展经 tool_search/tool_help 启用)。缺省读 settings.lazyToolLoading。 */
+  lazyTools?: boolean;
 }
 
 const MAX_TOOL_OUTPUT_CHARS = 4000;
@@ -71,10 +76,27 @@ export const MAX_STEPS_HARD_CAP = 200;
 
 export async function runBodyPlan(opts: BodyPlanOpts): Promise<BodyPlanResult> {
   const { task, body, chat, tools, signal, onEvent } = opts;
-  const toolMap = new Map(tools.map((t) => [t.name, t]));
-  const toolDefs: ToolDefLike[] = tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+  // B 方案:表达后的工具集先过统一懒加载计划(与 AgentLoop 同一条 planToolset 入口)——
+  // 默认只把核心工具 + tool_search/tool_help 放进 toolDefs,扩展工具收进目录;模型调
+  // tool_search/tool_help 后,被激活的工具在下一步并入 toolDefs/toolMap。
+  // 小工具集(实验 mock / 极小角色包)不触发阈值 → 与旧版行为一致。
+  const lazyOn = typeof opts.lazyTools === 'boolean' ? opts.lazyTools : getSettings().lazyToolLoading !== false;
+  const toolPlan = planToolset([...tools], { lazy: lazyOn });
+  const toolMap = new Map(toolPlan.tools.map((t) => [t.name, t]));
+  const toolDefs: ToolDefLike[] = toolPlan.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
+  // tool_search / tool_help 激活的扩展工具并入下一步(只追加、不重排,减少 defs 抖动)
+  const syncDynamicTools = (): void => {
+    for (const t of toolPlan.dynamicTools()) {
+      if (toolMap.has(t.name)) continue;
+      toolMap.set(t.name, t);
+      toolDefs.push({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } });
+    }
+  };
+  const lazyHint = toolPlan.lazy
+    ? '\n\n[工具目录] 当前只常驻核心工具;其余扩展工具(浏览器/桌面操作/团队协作/记忆/文档办公/硬件等)用 tool_search(关键词) 检索、tool_help(工具名) 查看并启用,下一步即可直接调用。'
+    : '';
   const messages: ChatMsg[] = [
-    { role: 'system', content: `你是任务执行者。\n${body.instinctPrompt}${opts.systemSuffix ?? ''}` },
+    { role: 'system', content: `你是任务执行者。\n${body.instinctPrompt}${opts.systemSuffix ?? ''}${lazyHint}` },
     { role: 'user', content: task },
   ];
 
@@ -204,6 +226,9 @@ export async function runBodyPlan(opts: BodyPlanOpts): Promise<BodyPlanResult> {
       messages.push(assistantToolMsg(call));
       messages.push({ role: 'user', content: `[tool:${call.name}] ${output.slice(0, MAX_TOOL_OUTPUT_CHARS)}` });
     }
+
+    // 本步若有 tool_search / tool_help 激活了新工具,并入下一步的 toolDefs/toolMap。
+    syncDynamicTools();
 
     // 进度门已删(2026-11-19):见循环头部注释。
 
