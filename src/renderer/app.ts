@@ -3437,11 +3437,15 @@ function initHeadPills(): void {
   const pill = document.getElementById('engine-pill');
   if (!sel || !pill) return;
   const open = () => {
+    // showPicker 只对可见元素有效:先临时解除 hidden(hidden 时必 throw,见下方回退注释)。
+    sel.hidden = false;
     try { sel.showPicker(); return; } catch { /* 非安全上下文/旧 Chromium:回退到展开 select */ }
+    // 回退展开:必须移除 hidden 属性 —— 全局 [hidden]{display:none!important} 优先级高于内联 style,
+    // 只改 display 的话 select 永远不可见(2026-12-31 引擎切换死路根因)。
     sel.style.display = 'inline-block';
     sel.size = Math.min(Math.max(sel.options.length, 2), 8);
     sel.focus();
-    const close = () => { sel.style.display = ''; sel.size = 1; sel.removeEventListener('blur', close); sel.removeEventListener('change', close); syncHeadPills(); };
+    const close = () => { sel.style.display = ''; sel.hidden = true; sel.size = 1; sel.removeEventListener('blur', close); sel.removeEventListener('change', close); syncHeadPills(); };
     sel.addEventListener('blur', close);
     sel.addEventListener('change', close);
   };
