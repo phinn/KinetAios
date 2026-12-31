@@ -1604,82 +1604,88 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
   background: linear-gradient(to right, transparent, color-mix(in srgb, var(--text) 5%, transparent) 50%); border-radius: 0 var(--r-md) var(--r-md) 0; }
 .sb-freq-tasks li.sb-freq-item:hover .conv-actions { opacity: 1; pointer-events: auto; }
 
-/* chat header — 标题行 + 配置行,视觉分组清晰。
-   液态玻璃:半透明显著玻璃面板,透出底层背景渐变。*/
+/* chat header — WorkBuddy 式极简顶栏:一条 46px 的安静标题行。
+   左:状态点 + 标题 + 淡色元信息(引擎 / 目录以无底色文字呈现,悬停才浮现底);
+   右:面板 tab 与操作图标同尺寸、同基线、无容器底块,悬停才出现浅底。
+   目标是「一眼只有标题,工具都在该在的位置但不抢戏」。*/
 .chat-head {
-  padding: 4px 20px 3px; border-bottom: 1px solid var(--chat-head-line);
-  display: flex; align-items: center; flex-shrink: 0;
+  padding: 0 14px 0 22px; border-bottom: 1px solid var(--chat-head-line);
+  display: flex; flex-direction: column; justify-content: center; align-items: stretch; gap: 4px; flex-shrink: 0;
   background: var(--surface-header, var(--bg-side));
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.4);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.4);
 }
-.ch-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ch-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
 /* ── 标题行 ── */
-.ch-title { padding-bottom: 2px; width: 100%; }
-.ch-title .ch-id { flex: 0 1 auto; min-width: 0; }
+.ch-title { padding: 0; width: 100%; min-height: 46px; }
+.ch-title .ch-id { flex: 0 1 auto; min-width: 0; gap: 7px; }
 .ch-title .ch-id .t { max-width: 28ch; }
-.ch-id { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
-.ch-title .t { font-weight: 600; font-size: 1rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ch-id { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+.ch-title .t { font-weight: 600; font-size: 0.9375rem; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ch-title .stat { font-size: var(--fs-md); color: var(--text-dim); white-space: nowrap; }
 .ch-title .status { font-size: var(--fs-md); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch-id .dot { width: 7px; height: 7px; }
 
-/* 操作按钮:图标风格,低调 */
-.ch-head-sep { width: 1px; height: 16px; background: var(--border); flex-shrink: 0; margin: 0 4px; }
+/* 右侧工具组:面板 tab + 操作按钮统一 28px 命中区、圆角 8、低对比,悬停才变亮 */
+.ch-head-sep { width: 1px; height: 18px; background: var(--border); flex-shrink: 0; margin: 0 6px; }
 .ch-actions { display: inline-flex; gap: 2px; flex-shrink: 0; }
-.ch-icon { padding: 4px; border-radius: var(--r-md); color: var(--text-faint); display: inline-flex; align-items: center; justify-content: center; }
-.ch-icon:hover { color: var(--text); background: var(--bg-elev); }
-.ch-icon-del:hover { color: var(--err); }
+.ch-icon {
+  width: 28px; height: 28px; padding: 0; border-radius: 8px;
+  color: var(--text-faint); display: inline-flex; align-items: center; justify-content: center;
+  transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out);
+}
+/* 比 button.ghost:hover 高一级,保证浅底一致 */
+.chat-head .ch-icon:hover { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+.ch-icon-del:hover { color: var(--err) !important; }
 
-/* ── 标题行内胶囊组(引擎 / cwd)── */
-
-/* 环境胶囊:engine + cwd 视觉一体。
-   毛玻璃胶囊材质 — 显著半透明 + blur,液态玻璃主题下透出底层渐变。
-   cwd 默认收窄只露尾部路径;focus 时展开占满剩余空间,blur 回缩。*/
+/* ── 标题行内环境信息(引擎 / 目录)──
+   无底色、无描边的安静文字:左侧色点/文件夹图标 + 短名,hover 才出现浅色圆角底。
+   不再用胶囊底块,让标题行视觉重心只剩标题本身。 */
 .ch-env {
-  display: inline-flex; align-items: center; gap: 0;
-  flex: 0 1 auto; min-width: 0;
+  display: inline-flex; align-items: center; gap: 2px;
+  flex: 0 1 auto; min-width: 0; margin-left: 2px;
 }
-/* 引擎胶囊:色点 + 短名 + chevron;点击弹原生 select(隐藏) */
+/* 引擎:色点 + 短名 + chevron;点击弹原生 select(隐藏) */
 .ch-pill {
-  display: inline-flex; align-items: center; gap: 6px;
-  height: 26px; padding: 0 8px 0 9px;
-  border-radius: 13px;
-  font-size: var(--fs-md); font-weight: 500; color: var(--text);
-  background: var(--surface-chip-soft, var(--bg-input));
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 6px;
+  border-radius: 8px;
+  font-size: var(--fs-md); font-weight: 500; color: var(--text-dim);
+  background: transparent;
   cursor: pointer; user-select: none; white-space: nowrap; flex-shrink: 0;
-  transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
-.ch-pill:hover { background: var(--surface-chip-hover, var(--bg-elev)); }
+.ch-pill:hover { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
 .ch-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.ch-pill svg { color: var(--text-faint); margin-right: -3px; }
-.ch-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
-.ch-pill[data-engine="directV2"] .ch-pill-dot { background: #bf5af2; box-shadow: 0 0 6px rgba(191,90,242,.6); }
-/* cwd 胶囊:目录名(中段省略),hover 出现改目录按钮;完整路径在 title */
+.ch-pill svg { color: var(--text-faint); margin-right: -2px; opacity: 0.75; }
+.ch-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.ch-pill[data-engine="directV2"] .ch-pill-dot { background: #bf5af2; }
+/* cwd:目录名(尾部省略),hover 出现改目录按钮;完整路径在 title */
 .ch-cwd {
-  display: inline-flex; align-items: center; gap: 4px;
-  height: 26px; padding: 0 4px 0 8px;
-  border-radius: 13px;
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; padding: 0 6px;
+  border-radius: 8px;
   font-size: var(--fs-md); color: var(--text-dim);
   min-width: 0; max-width: 260px;
   cursor: text; white-space: nowrap;
   transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
-.ch-cwd:hover, .ch-cwd:focus-visible { background: var(--surface-chip-soft, var(--bg-input)); color: var(--text); }
+.ch-cwd:hover, .ch-cwd:focus-visible { background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text); }
 .ch-cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ch-cwd-icon { display: inline-flex; color: var(--text-faint); flex-shrink: 0; }
-.ch-cwd-name { font-family: ui-monospace, "Cascadia Code", monospace; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ch-cwd-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ch-cwd-pick { display: none; padding: 3px; border-radius: var(--r-sm); color: var(--text-faint); flex-shrink: 0; margin-left: -4px; }
 .ch-env:hover .ch-cwd-pick, .ch-cwd-pick:focus-visible, .ch-cwd.is-editing ~ .ch-cwd-pick { display: inline-flex; }
 .ch-cwd-pick:hover { color: var(--text); background: var(--bg-elev); }
-.ch-env-sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; margin: 0 4px; }
 
-/* Tab 组:下划线 segmented 风格 */
-.ch-tabs { display: inline-flex; gap: 2px; margin-left: auto; flex-shrink: 0; padding: 2px; border-radius: var(--r-lg); background: var(--surface-chip-soft, var(--bg-input)); }
-.cht { font: inherit; width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; border-radius: var(--r-sm); color: var(--text-dim); cursor: default; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); position: relative; }
+/* 面板 tab 组:与操作图标同规格的扁平图标按钮,不再包一层底块容器;
+   选中态只留一枚极浅的底,主题色(极光/玫瑰金/系统蓝…)仍由各主题的 .cht.active 着色覆盖 */
+.ch-tabs { display: inline-flex; gap: 2px; margin-left: auto; flex-shrink: 0; padding: 0; border-radius: 0; background: transparent; }
+.cht { font: inherit; width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; box-shadow: none; border-radius: 8px; color: var(--text-dim); cursor: default; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); position: relative; }
 .cht:active { transform: scale(0.94); }
-.cht:hover { color: var(--text); background: var(--surface-chip-hover, var(--bg-elev)); }
-.cht.active { color: var(--text); background: var(--surface-chip-active, var(--bg-elev)); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.cht:hover { color: var(--text); background: color-mix(in srgb, var(--text) 6%, transparent); }
+.cht.active { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); box-shadow: none; }
 /* header 图标 svg 硬约束:svg 的 width/height 属性可被任何 CSS 覆盖(2026-12-31 实锤塌成 1-2px 点),
    此处按选择器钉死尺寸 + 禁 flex 收缩,保证任何主题/缩放/挤压下图标不再消失。 */
 .cht svg, .ch-icon svg, .ch-pill svg, .ch-cwd svg {
