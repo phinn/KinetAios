@@ -187,7 +187,8 @@ function closeProfileModal(): void {
 let remoteNodesCache: Array<{ name: string; url?: string; online: boolean; toolCount: number }> = [];
 let filesController: FilesPaneController | null = null; // 「文件」tab 懒挂载
 let fileDrawer: FileDrawer | null = null; // 右侧文件抽屉(聊天流点文件 chip 展开)
-let activeTab: 'chat' | 'git' | 'rules' | 'preview' | 'team' = 'chat';
+type DockTab = 'files' | 'git' | 'rules' | 'preview' | 'team';
+let activeTab: 'chat' | DockTab = 'chat';
 // git tab 状态:最近一次 snapshot + 当前右侧视图(history 默认 / 点文件或提交切到 diff)。
 // view.contentHTML 是已转义 + 按行包好 .d-add/.d-del/.d-hunk 的安全 HTML。
 let gitState: { snapshot?: GitSnapshot; view: { kind: 'history' } | { kind: 'diff'; title: string; contentHTML: string }; lastCwd: string; busy: boolean } = {
@@ -1893,25 +1894,32 @@ async function deleteConv(id: string) {
 }
 
 // ---------- main pane ----------
-// 聊天 tab 切换(对话 / 文件 / Git / 规则)。文件 tab 首次点才挂 mountFilesPane;切会话后切回任一 tab 都同步 cwd。
-function showTab(tab: 'chat' | 'git' | 'rules' | 'preview' | 'team'): void {
+// 右侧停靠区(WorkBuddy 式分屏):文件 / Git / 规则 / 预览 / Team 统一在对话右侧展开一块区域,
+// 对话内容与输入框始终留在左侧可继续对话;再点当前 tab / ✕ / 对话 tab 收起回纯对话。
+const DOCK_TAB_IDS: DockTab[] = ['files', 'git', 'rules', 'preview', 'team'];
+const DOCK_PANE_IDS: Record<DockTab, string> = {
+  files: 'chat-files-pane', git: 'chat-git-pane', rules: 'chat-rules-pane',
+  preview: 'chat-preview-pane', team: 'chat-team-pane',
+};
+
+function showTab(tab: 'chat' | DockTab): void {
   if (activeTab === tab) return;
   activeTab = tab;
-  document.getElementById('tab-chat')!.classList.toggle('active', tab === 'chat');
-  document.getElementById('tab-git')!.classList.toggle('active', tab === 'git');
-  document.getElementById('tab-rules')!.classList.toggle('active', tab === 'rules');
-  document.getElementById('tab-preview')!.classList.toggle('active', tab === 'preview');
-  document.getElementById('tab-team')!.classList.toggle('active', tab === 'team');
-  document.getElementById('chat-content')!.hidden = tab !== 'chat';
-  // 分屏容器整体跟 chat-content 同步显隐:否则空 .chat-split 占 flex:1,
-  // 文件/Git 等面板被压到下半屏(4459003 引入布局回归)。
-  document.querySelector<HTMLElement>('.chat-split')!.hidden = tab !== 'chat';
-  document.getElementById('chat-git-pane')!.hidden = tab !== 'git';
-  document.getElementById('chat-rules-pane')!.hidden = tab !== 'rules';
-  document.getElementById('chat-preview-pane')!.hidden = tab !== 'preview';
-  document.getElementById('chat-team-pane')!.hidden = tab !== 'team';
-  // 抽屉挂在 .chat-split 内,切走对话 tab 时同步收起,避免状态与视图脱节
-  if (tab !== 'chat') { document.getElementById('chat-files-pane')!.hidden = true; document.getElementById('tab-files')!.classList.remove('active'); }
+  for (const t of ['chat', ...DOCK_TAB_IDS]) {
+    document.getElementById(`tab-${t}`)?.classList.toggle('active', t === tab);
+  }
+  const dock = document.getElementById('side-dock')!;
+  const isDock = tab !== 'chat';
+  dock.hidden = !isDock;
+  for (const dt of DOCK_TAB_IDS) {
+    document.getElementById(DOCK_PANE_IDS[dt])!.hidden = dt !== tab;
+  }
+  if (!isDock) return;
+  dockApplyWidth();
+  if (tab === 'files') {
+    mountFilesPaneIfNeeded();
+    filesController?.setCwd(selectedId ? convs.get(selectedId)?.cwd ?? '' : '');
+  }
   if (tab === 'git') {
     const cwd = selectedId ? convs.get(selectedId)?.cwd ?? '' : '';
     if (cwd && cwd !== gitState.lastCwd) void refreshGit(cwd);
@@ -1926,36 +1934,40 @@ function showTab(tab: 'chat' | 'git' | 'rules' | 'preview' | 'team'): void {
   }
 }
 
-// 「文件」抽屉(Codex 式):不再整屏切 tab,从右滑入悬浮在对话之上。
-// Files drawer: slides over the conversation; the chat stays visible.
-// 宽度:左缘拖拽调宽,localStorage 持久化(默认 640,320 ~ innerWidth-420 夹取)。
-function cfpClamp(w: number): number { return Math.min(Math.max(w, 320), Math.max(400, window.innerWidth - 420)); }
-function cfpApplyWidth(): void {
-  const pane = document.getElementById('chat-files-pane')!;
-  const saved = Number(localStorage.getItem('cfp-width') ?? 640);
-  pane.style.width = cfpClamp(Number.isFinite(saved) ? saved : 640) + 'px';
+/** 点 tab 切换:当前已展开 → 收起回纯对话;否则展开对应右侧面板。 */
+function toggleDockTab(tab: DockTab): void {
+  if (activeTab === tab) showTab('chat');
+  else showTab(tab);
 }
-function toggleFilesDrawer(open?: boolean): void {
+
+// 右侧停靠区宽度:左缘拖拽调宽,localStorage 持久化(默认 640,下限 320,上限给侧栏+对话留足 ~680px)。
+function dockWidthClamp(w: number): number { return Math.min(Math.max(w, 320), Math.max(400, window.innerWidth - 680)); }
+function dockApplyWidth(): void {
+  const dock = document.getElementById('side-dock');
+  if (!dock) return;
+  const saved = Number(localStorage.getItem('cfp-width') ?? 640);
+  dock.style.width = dockWidthClamp(Number.isFinite(saved) ? saved : 640) + 'px';
+}
+
+// 「文件」面板懒挂载(首次展开才 mount;files-pane.ts 的 querySelector 都基于 root(pane),不会越界)。
+function mountFilesPaneIfNeeded(): void {
+  if (filesController) return;
   const pane = document.getElementById('chat-files-pane')!;
-  const to = open ?? pane.hidden;
-  if (to) showTab('chat'); // 抽屉挂在 .chat-split 里,其他 tab 下先切回对话
-  pane.hidden = !to;
-  document.getElementById('tab-files')!.classList.toggle('active', to);
-  if (!to) return;
-  cfpApplyWidth();
-  if (!filesController) {
-    // files-pane.ts 的 querySelector 都基于 root(pane),不会越界。
-    // ponytail: 用当前 lang 挂载;切语言后需要重挂(简化:暂不处理,首次挂载语言固定)。
-    filesController = mountFilesPane(pane, lang);
-    // Visual Inspector:用户在预览中圈选+输入意图后,发给当前活跃会话
-    filesController.onInspect = (prompt: string) => {
-      const conv = selectedId ? convs.get(selectedId) : undefined;
-      if (!conv) return; // 无活跃会话时静默忽略 / Silently ignore if no active conversation
-      // 直接发送 prompt 到当前活跃会话 / Send prompt directly to active conversation
-      void api.send(conv.id, prompt);
-    };
-  }
-  filesController.setCwd(selectedId ? convs.get(selectedId)?.cwd ?? '' : '');
+  // ponytail: 用当前 lang 挂载;切语言后需要重挂(简化:暂不处理,首次挂载语言固定)。
+  filesController = mountFilesPane(pane, lang);
+  // Visual Inspector:用户在预览中圈选+输入意图后,发给当前活跃会话
+  filesController.onInspect = (prompt: string) => {
+    const conv = selectedId ? convs.get(selectedId) : undefined;
+    if (!conv) return; // 无活跃会话时静默忽略 / Silently ignore when no active conversation
+    // 直接发送 prompt 到当前活跃会话 / Send prompt directly to active conversation
+    void api.send(conv.id, prompt);
+  };
+}
+
+function toggleFilesDrawer(open?: boolean): void {
+  const to = open ?? activeTab !== 'files';
+  if (to) showTab('files');
+  else if (activeTab === 'files') showTab('chat');
 }
 
 // ---------- Team 面板 ----------
@@ -5496,8 +5508,15 @@ function buildPaletteActions(): PaletteAction[] {
     ['tabs.files', 'tab-files'], ['tabs.git', 'tab-git'], ['tabs.rules', 'tab-rules'],
     ['tabs.preview', 'tab-preview'], ['tabs.team', 'tab-team'],
   ];
+  const tabBtnToShow: Record<string, 'chat' | DockTab> = {
+    'tab-files': 'files', 'tab-git': 'git', 'tab-rules': 'rules', 'tab-preview': 'preview', 'tab-team': 'team',
+  };
   for (const [key, btn] of chatTabs) {
-    acts.push({ label: tr(key), hint: tr('tabs.chat'), run: () => { showChat(); click(btn); } });
+    acts.push({ label: tr(key), hint: tr('tabs.chat'), run: () => {
+      showChat();
+      if (btn === 'tab-preview') openPreviewPane();
+      else showTab(tabBtnToShow[btn] ?? 'chat');
+    } });
   }
   // Git 动作(按钮在 Git 面板里;先展开面板再点)
   const gitActs: Array<[string, string]> = [
@@ -5505,7 +5524,7 @@ function buildPaletteActions(): PaletteAction[] {
     ['git.actPull', 'gh-pull'], ['git.actPush', 'gh-push'],
   ];
   for (const [key, btn] of gitActs) {
-    acts.push({ label: `Git: ${tr(key)}`, hint: tr('tabs.git'), run: () => { showChat(); click('tab-git'); requestAnimationFrame(() => click(btn)); } });
+    acts.push({ label: `Git: ${tr(key)}`, hint: tr('tabs.git'), run: () => { showChat(); showTab('git'); requestAnimationFrame(() => click(btn)); } });
   }
   // 上下文模式切换(独立取 conv:此段在 engine 段的 const conv 声明之前)
   const convNow = selectedId ? convs.get(selectedId) : undefined;
@@ -10070,26 +10089,31 @@ function closeMoreMenu() {
   document.addEventListener('scroll', closeAllCtxMenus, true);
   document.addEventListener('scroll', () => { if (convTipAnchor) hideConvTip(); }, true);
 
-  // 聊天 tab:对话 / 文件 / Git。「文件」首次点才懒挂载;切换会话时若已在文件 tab,同步 cwd。
+  // 聊天 tab:对话 / 文件 / Git / 规则 / 预览 / Team —— 非对话 tab 都在右侧停靠区展开,对话保留在左侧;
+  // 再点当前 tab 或面板 ✕ 收起。文件面板首次点才懒挂载。
   document.getElementById('tab-chat')!.onclick = () => showTab('chat');
-  document.getElementById('tab-files')!.onclick = () => toggleFilesDrawer();
+  document.getElementById('tab-files')!.onclick = () => toggleDockTab('files');
   document.getElementById('btn-files-close')!.onclick = () => toggleFilesDrawer(false);
-  // 文件抽屉左缘拖拽调宽(chip 抽屉同款交互),松手持久化
-  const cfpPane = document.getElementById('chat-files-pane')!;
-  cfpPane.querySelector<HTMLElement>('.cfp-resizer')!.addEventListener('mousedown', (e) => {
+  // 右侧停靠区左缘拖拽调宽,松手持久化(所有右侧面板共用同一宽度)
+  const dockEl = document.getElementById('side-dock')!;
+  document.getElementById('dock-resizer')!.addEventListener('mousedown', (e) => {
     e.preventDefault();
     const startX = e.clientX;
-    const startW = cfpPane.getBoundingClientRect().width;
-    const move = (ev: MouseEvent): void => { cfpPane.style.width = cfpClamp(startW + (startX - ev.clientX)) + 'px'; };
+    const startW = dockEl.getBoundingClientRect().width;
+    const move = (ev: MouseEvent): void => { dockEl.style.width = dockWidthClamp(startW + (startX - ev.clientX)) + 'px'; };
     const up = (): void => {
-      localStorage.setItem('cfp-width', String(Math.round(cfpPane.getBoundingClientRect().width)));
+      localStorage.setItem('cfp-width', String(Math.round(dockEl.getBoundingClientRect().width)));
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
     };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   });
-  document.getElementById('tab-git')!.onclick = () => showTab('git');
+  window.addEventListener('resize', () => {
+    if (!dockEl.hidden) dockEl.style.width = dockWidthClamp(dockEl.getBoundingClientRect().width) + 'px';
+  });
+  document.getElementById('tab-git')!.onclick = () => toggleDockTab('git');
+  document.getElementById('btn-git-close')!.onclick = () => showTab('chat');
   // 右侧文件抽屉(聊天流点文件 chip 展开)/ right-side file drawer for chat file chips
   fileDrawer = mountFileDrawer(document.getElementById('file-drawer-host')!, tr);
   document.getElementById('btn-git-refresh')!.onclick = () => {
@@ -10106,13 +10130,18 @@ function closeMoreMenu() {
   document.getElementById('gh-stash')!.onclick = () => void doGitAction('stash');
   document.getElementById('gh-stash-pop')!.onclick = () => void doGitAction('stashPop');
   document.getElementById('gh-discard')!.onclick = () => void doGitAction('discard');
-  document.getElementById('tab-rules')!.onclick = () => showTab('rules');
+  document.getElementById('tab-rules')!.onclick = () => toggleDockTab('rules');
+  document.getElementById('btn-rules-close')!.onclick = () => showTab('chat');
   // ── Team tab ──
-  document.getElementById('tab-team')!.onclick = () => showTab('team');
+  document.getElementById('tab-team')!.onclick = () => toggleDockTab('team');
+  document.getElementById('btn-team-close')!.onclick = () => showTab('chat');
   document.getElementById('btn-team-refresh')!.onclick = () => void refreshTeamPane();
   document.getElementById('btn-team-new')!.onclick = () => showTeamCreateDialog();
   // ── Artifact 预览 tab + 控制按钮 ──
-  document.getElementById('tab-preview')!.onclick = () => openPreviewPane();
+  document.getElementById('tab-preview')!.onclick = () => {
+    if (activeTab === 'preview') { showTab('chat'); artifactAutoSwitch = true; }
+    else openPreviewPane();
+  };
   document.getElementById('btn-preview-refresh')!.onclick = () => {
     // 不是重放旧 blob:从最新 turns 重扫 artifact 流水线(尾 turn 流式缓存会在此刷新),
     // 有版本 → 看最新;一个都没有 → 清空进空态(避免幽灵预览残留)。

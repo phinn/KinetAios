@@ -265,91 +265,97 @@
           </div>
           </div>
           <div id="file-drawer-host"></div>
-          <!-- 文件抽屉:不再整屏切换 tab,从右滑入悬浮在对话之上(Codex 式) -->
-          <div id="chat-files-pane" class="chat-files-pane" hidden>
-            <div class="cfp-resizer" title="拖拽调整宽度"></div>
-            <div class="cfp-top">
-              <span class="cfp-title" data-i18n="tabs.files">文件</span>
-              <button class="cfp-close" id="btn-files-close" data-i18n-title="fd.close" title="收起文件面板"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+          <!-- 右侧停靠区(WorkBuddy 式分屏):文件 / Git / 规则 / 预览 / Team 共用对话右侧一块区域,
+               对话内容与输入框始终留在左侧可继续打字;左缘拖拽调宽,再点当前 tab 或 ✕ 收起。 -->
+          <div id="side-dock" class="side-dock" hidden>
+            <div id="dock-resizer" class="dock-resizer" title="拖拽调整宽度" aria-hidden="true"></div>
+            <div id="chat-files-pane" class="chat-files-pane" hidden>
+              <div class="cfp-top">
+                <span class="cfp-title" data-i18n="tabs.files">文件</span>
+                <button class="cfp-close" id="btn-files-close" data-i18n-title="fd.close" title="收起文件面板"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+              </div>
+              <!-- 多面板标签栏(Mounted by files-pane.ts) -->
+              <div class="files-panel-bar" id="files-panel-bar"></div>
+              <div class="files-panel-host" id="files-panel-host"></div>
+              <div id="files-menu" class="files-menu" hidden>
+                <div class="fm-item" id="fm-open" data-i18n="files.openInBrowser">在浏览器中打开</div>
+                <div class="fm-item" id="fm-edit" data-i18n="files.openInEditor">在编辑器中打开</div>
+                <div class="fm-item" id="fm-copy" data-i18n="files.copyPath">复制路径</div>
+              </div>
             </div>
-            <!-- 多面板标签栏(Mounted by files-pane.ts) -->
-            <div class="files-panel-bar" id="files-panel-bar"></div>
-            <div class="files-panel-host" id="files-panel-host"></div>
-            <div id="files-menu" class="files-menu" hidden>
-              <div class="fm-item" id="fm-open" data-i18n="files.openInBrowser">在浏览器中打开</div>
-              <div class="fm-item" id="fm-edit" data-i18n="files.openInEditor">在编辑器中打开</div>
-              <div class="fm-item" id="fm-copy" data-i18n="files.copyPath">复制路径</div>
+            <div id="chat-git-pane" class="chat-git-pane" hidden>
+              <div class="git-head">
+                <span class="git-branch" id="git-branch"></span>
+                <span class="git-spacer"></span>
+                <div class="git-actions" id="git-actions">
+                  <button class="gh-btn" id="gh-stage-all" data-i18n-title="git.actStageAll" title="全部暂存"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+                  <button class="gh-btn" id="gh-unstage-all" data-i18n-title="git.actUnstageAll" title="全部取消暂存"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
+                  <button class="gh-btn gh-accent" id="gh-commit" data-i18n-title="git.actCommit" title="提交"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></button>
+                  <span class="gh-sep"></span>
+                  <button class="gh-btn" id="gh-pull" data-i18n-title="git.actPull" title="拉取"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14M6 11l6 6 6-6M5 21h14"/></svg></button>
+                  <button class="gh-btn" id="gh-push" data-i18n-title="git.actPush" title="推送"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V7M6 13l6-6 6 6M5 3h14"/></svg></button>
+                  <button class="gh-btn" id="gh-fetch" data-i18n-title="git.actFetch" title="获取"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7M21 4v5h-5"/></svg></button>
+                  <span class="gh-sep"></span>
+                  <button class="gh-btn" id="gh-stash" data-i18n-title="git.actStash" title="贮藏"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8H3v13h18zM3 8V5a2 2 0 012-2h14a2 2 0 012 2v3M10 12h4"/></svg></button>
+                  <button class="gh-btn" id="gh-stash-pop" data-i18n-title="git.actStashPop" title="弹出贮藏"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8H3v13h18zM3 8V5a2 2 0 012-2h14a2 2 0 012 2v3"/><path d="M12 13v6M9 16l3-3 3 3"/></svg></button>
+                  <button class="gh-btn gh-danger" id="gh-discard" data-i18n-title="git.actDiscard" title="丢弃更改"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6M10 11v6M14 11v6"/></svg></button>
+                </div>
+                <button class="ghost" id="btn-git-refresh" data-i18n-title="git.refresh" title="刷新"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
+                <button class="ghost dock-close" id="btn-git-close" title="收起面板" aria-label="收起"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+              </div>
+              <div class="git-body">
+                <div class="git-col git-changes">
+                  <div class="gb-title" data-i18n="git.changes">更改</div>
+                  <div class="gb-list" id="git-changes-list"></div>
+                </div>
+                <div class="git-col git-side">
+                  <div class="gb-title" id="git-side-title" data-i18n="git.history">历史</div>
+                  <div class="gb-list" id="git-side-list"></div>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-        <div id="chat-git-pane" class="chat-git-pane" hidden>
-          <div class="git-head">
-            <span class="git-branch" id="git-branch"></span>
-            <span class="git-spacer"></span>
-            <div class="git-actions" id="git-actions">
-              <button class="gh-btn" id="gh-stage-all" data-i18n-title="git.actStageAll" title="全部暂存"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
-              <button class="gh-btn" id="gh-unstage-all" data-i18n-title="git.actUnstageAll" title="全部取消暂存"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg></button>
-              <button class="gh-btn gh-accent" id="gh-commit" data-i18n-title="git.actCommit" title="提交"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg></button>
-              <span class="gh-sep"></span>
-              <button class="gh-btn" id="gh-pull" data-i18n-title="git.actPull" title="拉取"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14M6 11l6 6 6-6M5 21h14"/></svg></button>
-              <button class="gh-btn" id="gh-push" data-i18n-title="git.actPush" title="推送"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V7M6 13l6-6 6 6M5 3h14"/></svg></button>
-              <button class="gh-btn" id="gh-fetch" data-i18n-title="git.actFetch" title="获取"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7M21 4v5h-5"/></svg></button>
-              <span class="gh-sep"></span>
-              <button class="gh-btn" id="gh-stash" data-i18n-title="git.actStash" title="贮藏"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8H3v13h18zM3 8V5a2 2 0 012-2h14a2 2 0 012 2v3M10 12h4"/></svg></button>
-              <button class="gh-btn" id="gh-stash-pop" data-i18n-title="git.actStashPop" title="弹出贮藏"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8H3v13h18zM3 8V5a2 2 0 012-2h14a2 2 0 012 2v3"/><path d="M12 13v6M9 16l3-3 3 3"/></svg></button>
-              <button class="gh-btn gh-danger" id="gh-discard" data-i18n-title="git.actDiscard" title="丢弃更改"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6M10 11v6M14 11v6"/></svg></button>
+            <div id="chat-rules-pane" class="chat-rules-pane" hidden>
+              <div class="rules-head">
+                <span class="rules-title" data-i18n="rules.title">项目规则(KINET.md)</span>
+                <span class="rules-spacer"></span>
+                <span class="rules-status" id="rules-status"></span>
+                <button class="ghost" id="btn-rules-reload" data-i18n-title="rules.reload" title="重新加载"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
+                <button class="ghost" id="btn-rules-gen" title="规则生成器"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><circle cx="19" cy="19" r="2.5"/></svg></button>
+                <button class="primary" id="btn-rules-save" data-i18n="rules.save">保存</button>
+                <button class="ghost dock-close" id="btn-rules-close" title="收起面板" aria-label="收起"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+              </div>
+              <div class="rules-editor-host" id="rules-editor-host"></div>
             </div>
-            <button class="ghost" id="btn-git-refresh" data-i18n-title="git.refresh" title="刷新"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
-          </div>
-          <div class="git-body">
-            <div class="git-col git-changes">
-              <div class="gb-title" data-i18n="git.changes">更改</div>
-              <div class="gb-list" id="git-changes-list"></div>
+            <!-- Artifact 预览面板:检测 AI 输出中的 HTML/SVG 代码块,在沙箱 iframe 中实时渲染。
+                 – 预览按钮仅在检测到 artifact 时显示(hidden → 可见)
+                 – iframe 用 sandbox 属性隔离(allow-scripts 但不允许同源父页访问)
+                 – 流式更新:每次 token 事件触发重新检测 + 更新 -->
+            <div id="chat-preview-pane" class="chat-preview-pane" hidden>
+              <div class="preview-head">
+                <span class="preview-title" data-i18n="preview.artifactTitle">Artifact 预览</span>
+                <span class="preview-spacer"></span>
+                <button class="ghost" id="btn-preview-refresh" title="刷新预览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
+                <button class="ghost" id="btn-preview-open" title="在浏览器中打开"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg></button>
+                <button class="ghost" id="btn-preview-close" title="关闭预览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+              </div>
+              <!-- Artifact 版本条:同一会话内 AI 迭代产物形成的版本序列,点击回看历史版本 -->
+              <div id="artifact-versions" class="artifact-versions" hidden></div>
+              <div class="preview-body" id="preview-body">
+                <iframe id="preview-iframe" sandbox="allow-scripts allow-popups allow-forms"></iframe>
+              </div>
             </div>
-            <div class="git-col git-side">
-              <div class="gb-title" id="git-side-title" data-i18n="git.history">历史</div>
-              <div class="gb-list" id="git-side-list"></div>
+            <div id="chat-team-pane" class="chat-team-pane" hidden>
+              <div class="team-header">
+                <span class="team-title" data-i18n="team.title">Agent Team</span>
+                <span class="team-spacer"></span>
+                <button class="ghost" id="btn-team-refresh" data-i18n-title="team.refreshTitle" title="刷新 Team 状态"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
+                <button class="ghost" id="btn-team-new" data-i18n="team.new" data-i18n-title="team.newTitle" title="新建 Team">+ 新建</button>
+                <button class="ghost dock-close" id="btn-team-close" title="收起面板" aria-label="收起"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+              </div>
+              <div class="team-body" id="team-body">
+                <div class="team-empty" data-i18n="team.empty">暂无 Team。LLM 可通过 spawn_team 工具自动创建,或点击「新建」手动添加。</div>
+              </div>
             </div>
-          </div>
-        </div>
-        <div id="chat-rules-pane" class="chat-rules-pane" hidden>
-          <div class="rules-head">
-            <span class="rules-title" data-i18n="rules.title">项目规则(KINET.md)</span>
-            <span class="rules-spacer"></span>
-            <span class="rules-status" id="rules-status"></span>
-            <button class="ghost" id="btn-rules-reload" data-i18n-title="rules.reload" title="重新加载"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
-            <button class="ghost" id="btn-rules-gen" title="规则生成器"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><circle cx="19" cy="19" r="2.5"/></svg></button>
-            <button class="primary" id="btn-rules-save" data-i18n="rules.save">保存</button>
-          </div>
-          <div class="rules-editor-host" id="rules-editor-host"></div>
-        </div>
-        <!-- Artifact 预览面板:检测 AI 输出中的 HTML/SVG 代码块,在沙箱 iframe 中实时渲染。
-             – 预览按钮仅在检测到 artifact 时显示(hidden → 可见)
-             – iframe 用 sandbox 属性隔离(allow-scripts 但不允许同源父页访问)
-             – 流式更新:每次 token 事件触发重新检测 + 更新 -->
-        <div id="chat-preview-pane" class="chat-preview-pane" hidden>
-          <div class="preview-head">
-            <span class="preview-title" data-i18n="preview.artifactTitle">Artifact 预览</span>
-            <span class="preview-spacer"></span>
-            <button class="ghost" id="btn-preview-refresh" title="刷新预览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
-            <button class="ghost" id="btn-preview-open" title="在浏览器中打开"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6"/><path d="M15 3h6v6M10 14L21 3"/></svg></button>
-            <button class="ghost" id="btn-preview-close" title="关闭预览"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
-          </div>
-          <!-- Artifact 版本条:同一会话内 AI 迭代产物形成的版本序列,点击回看历史版本 -->
-          <div id="artifact-versions" class="artifact-versions" hidden></div>
-          <div class="preview-body" id="preview-body">
-            <iframe id="preview-iframe" sandbox="allow-scripts allow-popups allow-forms"></iframe>
-          </div>
-        </div>
-        <div id="chat-team-pane" class="chat-team-pane" hidden>
-          <div class="team-header">
-            <span class="team-title" data-i18n="team.title">Agent Team</span>
-            <span class="team-spacer"></span>
-            <button class="ghost" id="btn-team-refresh" data-i18n-title="team.refreshTitle" title="刷新 Team 状态"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M20.5 9A9 9 0 005.6 5.6L1 10M3.5 15a9 9 0 0014.9 3.4L23 14"/></svg></button>
-            <button class="ghost" id="btn-team-new" data-i18n="team.new" data-i18n-title="team.newTitle" title="新建 Team">+ 新建</button>
-          </div>
-          <div class="team-body" id="team-body">
-            <div class="team-empty" data-i18n="team.empty">暂无 Team。LLM 可通过 spawn_team 工具自动创建,或点击「新建」手动添加。</div>
           </div>
         </div>
       </div>

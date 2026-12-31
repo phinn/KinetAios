@@ -1690,15 +1690,23 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
 /* chat-content 包 #turns + #input;chat-files-pane 内联文件浏览器。两者互斥(由 tab 切换)。 */
 .chat-content { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .chat-content[hidden] { display: none; }
-.chat-files-pane { position: relative; width: min(640px, 72vw); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--bg-panel, var(--bg-elev)); border-left: 1px solid var(--border); animation: fd-slide 0.2s var(--ease-out); }
-.cfp-resizer { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
-.cfp-resizer:hover { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+/* 右侧停靠区(WorkBuddy 式分屏):文件 / Git / 规则 / 预览 / Team 共用同一块右栏,
+   对话主体与输入框始终保留在左侧可继续对话;宽度由 JS 写入(#side-dock.style.width)+左缘拖拽。 */
+.side-dock { position: relative; flex: none; display: flex; flex-direction: column; min-height: 0; width: min(640px, 46vw); background: var(--bg-panel, var(--bg-elev)); border-left: 1px solid var(--border); animation: fd-slide 0.2s var(--ease-out); }
+.side-dock[hidden] { display: none; }
+.side-dock > [id$="-pane"] { flex: 1; width: auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: none; animation: none; }
+.side-dock > [id$="-pane"][hidden] { display: none; }
+.dock-resizer { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 6; }
+.dock-resizer:hover { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+.chat-files-pane { position: relative; display: flex; flex-direction: column; min-height: 0; }
+.dock-close { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 4px 6px; border-radius: var(--r-md); color: var(--text-faint); }
+.dock-close:hover { background: var(--bg-elev); color: var(--text); }
 
-/* ─── 文件抽屉:Codex 式停靠面板 ───
-   从右缘展开、占住右侧宽度,chat-content 被挤窄(reflow),不是浮层。
-   Files drawer docks at the right edge; the chat column shrinks to make room. */
+/* ─── 右侧停靠区(WorkBuddy 式分屏)───
+   非对话面板从右缘展开、占住右侧宽度,chat-content 被挤窄(reflow),不是浮层;
+   对话与输入框始终在左侧可用。Docked right dock; chat column shrinks, remains usable. */
 .chat-split { flex: 1; display: flex; min-height: 0; }
-.chat-split[hidden] { display: none; } /* 非对话 tab 时整个分屏容器必须隐藏,否则空壳占 flex:1 把 files/git 等面板压扁 */
+.chat-split[hidden] { display: none; }
 .chat-split .chat-content { flex: 1; min-width: 0; }
 #file-drawer-host { display: flex; min-width: 0; flex: none; }
 .fd-root { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--bg-panel, var(--bg-elev)); border-left: 1px solid var(--border); animation: fd-slide 0.2s var(--ease-out); }
