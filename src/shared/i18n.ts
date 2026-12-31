@@ -324,6 +324,10 @@ const ZH_CN: Dict = {
   'attach.skipped': '以下文件未能添加(过大 / 二进制 / 读取失败):\n{list}',
 
   'composer.moreTools': '更多工具',
+  'composer.adv': '高级设置',
+  'composer.advTitle': '高级:子模型 / 配置档 / 上下文模式 / 余额',
+  'composer.subModel': '子模型',
+  'composer.profile': '配置档',
   'composer.send': '发送',
   'composer.skill': 'Skill',
   'composer.mcp': 'MCP',
@@ -1952,6 +1956,10 @@ const EN: Dict = {
   'attach.skipped': 'These files could not be added (too large / binary / read error):\n{list}',
 
   'composer.moreTools': 'More tools',
+  'composer.adv': 'Advanced',
+  'composer.advTitle': 'Advanced: sub-agent model / profile / context mode / balance',
+  'composer.subModel': 'Sub-model',
+  'composer.profile': 'Profile',
   'composer.send': 'Send',
   'composer.skill': 'Skill',
   'composer.mcp': 'MCP',
@@ -3574,6 +3582,10 @@ const ZH_TW: Dict = {
   'attach.skipped': '以下檔案未能新增(過大 / 二進位 / 讀取失敗):\n{list}',
 
   'composer.moreTools': '更多工具',
+  'composer.adv': '進階設定',
+  'composer.advTitle': '進階:子模型 / 設定檔 / 上下文模式 / 餘額',
+  'composer.subModel': '子模型',
+  'composer.profile': '設定檔',
   'composer.send': '傳送',
   'composer.skill': 'Skill',
   'composer.mcp': 'MCP',
@@ -5205,6 +5217,10 @@ const JA: Dict = {
   'attach.skipped': '以下のファイルを追加できませんでした(サイズ超過 / バイナリ / 読み取りエラー):\n{list}',
 
   'composer.moreTools': 'その他ツール',
+  'composer.adv': '詳細設定',
+  'composer.advTitle': '詳細:サブモデル / プロファイル / コンテキストモード / 残高',
+  'composer.subModel': 'サブモデル',
+  'composer.profile': 'プロファイル',
   'composer.send': '送信',
   'composer.skill': 'Skill',
   'composer.mcp': 'MCP',

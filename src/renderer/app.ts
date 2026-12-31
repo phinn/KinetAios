@@ -2946,6 +2946,30 @@ function renderMain() {
     acts.appendChild(mk('＋ ' + tr('sidebar.newSession'), () => document.getElementById('btn-new')?.click()));
     if (noKey) acts.appendChild(mk(tr('empty.cfgModel'), () => showSettings()));
     d.appendChild(acts);
+    // 首启也展示示例任务 chip(与空会话态同款):新用户未建会话就能一眼看到能干嘛。
+    // 点击 = 新建会话 + 填入 composer,省掉"先点新会话再想问什么"的空窗。
+    const chips = document.createElement('div');
+    chips.className = 'empty-chips';
+    for (const key of ['empty.ex1', 'empty.ex2', 'empty.ex3']) {
+      const chip = document.createElement('button');
+      chip.className = 'ghost empty-chip';
+      chip.textContent = tr(key);
+      chip.onclick = () => {
+        document.getElementById('btn-new')?.click();
+        // 新会话创建是异步 IPC;轮询等 selectedId 落到新会话后填入
+        let n = 0;
+        const fill = () => {
+          const c = document.getElementById('composer') as HTMLTextAreaElement | null;
+          if (selectedId && convs.get(selectedId)?.turns.length === 0 && c) {
+            c.value = tr(key); autosize(c); c.focus(); return;
+          }
+          if (++n < 40) setTimeout(fill, 50);
+        };
+        fill();
+      };
+      chips.appendChild(chip);
+    }
+    d.appendChild(chips);
     turns.replaceChildren(d);
     return;
   }
@@ -3209,6 +3233,7 @@ function renderHead(conv: Conversation | undefined) {
     dot.className = 'dot ready';
     title.textContent = PRODUCT;
     cwd.value = '';
+    syncHeadPills();
     model.value = '';
     model.style.display = 'none';
     const sm0 = document.getElementById('submodel-input') as HTMLInputElement | null;
@@ -3243,6 +3268,7 @@ function renderHead(conv: Conversation | undefined) {
     title.append(chip, no);
   }
   if (document.activeElement !== cwd) cwd.value = conv.cwd;
+  syncHeadPills();
   // 配置档下拉:Direct 家族引擎(direct + directV2)+ 有配置档时显示
   const profileSel = document.getElementById('profile-select') as HTMLSelectElement | null;
   const hasProfiles = !!(profileSel && profileSel.options.length > 1);
@@ -3377,6 +3403,69 @@ function syncEngineSelect(conv: Conversation | undefined) {
     sel.innerHTML = want.map((e) => `<option value="${e}">${esc(engineLabel(lang, e))}</option>`).join('');
   }
   if (document.activeElement !== sel) sel.value = current;
+  syncHeadPills();
+}
+
+/** 标题行胶囊同步:引擎 pill(短名+色点)与 cwd pill(目录名+完整路径 title)。
+ *  hidden 的 #engine-select / #cwd-input 仍是数据源,胶囊只是它们的展示层。 */
+function syncHeadPills(): void {
+  const sel = document.getElementById('engine-select') as HTMLSelectElement | null;
+  const pill = document.getElementById('engine-pill');
+  if (sel && pill) {
+    const eng = sel.value as EngineKind;
+    const opt = sel.selectedOptions[0];
+    const short = (opt?.textContent || eng).replace(/\\s*\\(.*?\\)\\s*/g, '').trim();
+    pill.dataset.engine = eng;
+    const txt = pill.querySelector<HTMLElement>('.ch-pill-text');
+    if (txt) txt.textContent = short || eng;
+  }
+  const cwdEl = document.getElementById('cwd-input') as HTMLInputElement | null;
+  const cwdPill = document.getElementById('cwd-pill');
+  const cwdName = document.getElementById('cwd-pill-name');
+  if (cwdEl && cwdPill && cwdName) {
+    const full = cwdEl.value.trim();
+    const base = full ? full.replace(/[\\\\/]+$/, '').split(/[\\\\/]/).pop() || full : '';
+    cwdName.textContent = base || '—';
+    cwdPill.title = full;
+    cwdPill.classList.toggle('is-empty', !full);
+  }
+}
+
+/** 引擎 pill 点击:弹出隐藏的原生 select(键盘可达:Enter/Space/↓ 同样触发) */
+function initHeadPills(): void {
+  const sel = document.getElementById('engine-select') as HTMLSelectElement | null;
+  const pill = document.getElementById('engine-pill');
+  if (!sel || !pill) return;
+  const open = () => {
+    try { sel.showPicker(); return; } catch { /* 非安全上下文/旧 Chromium:回退到展开 select */ }
+    sel.style.display = 'inline-block';
+    sel.size = Math.min(Math.max(sel.options.length, 2), 8);
+    sel.focus();
+    const close = () => { sel.style.display = ''; sel.size = 1; sel.removeEventListener('blur', close); sel.removeEventListener('change', close); syncHeadPills(); };
+    sel.addEventListener('blur', close);
+    sel.addEventListener('change', close);
+  };
+  pill.addEventListener('click', open);
+  pill.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); open(); }
+  });
+  // cwd pill 点击 → 聚焦隐藏 input 并切到"编辑态":显示 input,Enter/blur 退出
+  const cwdEl = document.getElementById('cwd-input') as HTMLInputElement | null;
+  const cwdPill = document.getElementById('cwd-pill');
+  if (cwdEl && cwdPill) {
+    const edit = () => {
+      cwdEl.hidden = false;
+      cwdPill.classList.add('is-editing');
+      cwdEl.focus();
+      cwdEl.select();
+      const done = () => { cwdEl.hidden = true; cwdPill.classList.remove('is-editing'); cwdEl.removeEventListener('blur', done); cwdEl.removeEventListener('keydown', onKey); syncHeadPills(); };
+      const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter') { cwdEl.dispatchEvent(new Event('change')); cwdEl.blur(); } else if (e.key === 'Escape') { cwdEl.value = (selectedId && convs.get(selectedId)?.cwd) || ''; done(); } };
+      cwdEl.addEventListener('blur', done);
+      cwdEl.addEventListener('keydown', onKey);
+    };
+    cwdPill.addEventListener('click', (e) => { if ((e.target as HTMLElement).closest('.ch-cwd-pick')) return; edit(); });
+    cwdPill.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !(document.activeElement instanceof HTMLButtonElement)) { e.preventDefault(); edit(); } });
+  }
 }
 
 const expandedTurns = new Set<string>(); // 折叠的旧 turn 被点开后记住(会话期内有效)
@@ -9756,6 +9845,7 @@ function closeMoreMenu() {
   // ── 主题切换(并入 ⋯ 更多菜单「外观」分区,2026-11-06)──
   // moreMenuOpenHook 声明在使用点之前(TDZ),openMoreMenu 定义处(下方)消费。
   let moreMenuOpenHook: (() => void) | null = null;
+  let themeCurObserver: MutationObserver | null = null;
   // 修前:foot 独立调色板按钮 + 向上弹出的 theme-popup,8 钮挤爆底栏。
   // 现在:主题九宫格常驻 ⋯ 菜单末分区,点色板即切换 + 持久化;激活项高亮在菜单
   // 每次打开时同步(openMoreMenu 内调 syncActiveTheme)。
@@ -9770,6 +9860,19 @@ function closeMoreMenu() {
       themeItems.forEach(el => {
         el.classList.toggle('active', el.dataset.theme === cur);
       });
+      // summary 右侧显示当前主题名(折叠态一眼可见,不必展开九宫格)。
+      // observe <html> 的 data-theme* 变化:覆盖菜单/设置页/系统 auto 切换全部路径。
+      const curEl = document.getElementById('sb-theme-cur');
+      if (curEl && !themeCurObserver) {
+        const syncCur = () => {
+          const cur = document.documentElement.dataset.themeSetting || document.documentElement.dataset.theme || 'tahoe';
+          const label = tr(`settings.theme.${cur}`);
+          curEl.textContent = label && !label.startsWith('settings.theme.') ? label : cur;
+        };
+        themeCurObserver = new MutationObserver(syncCur);
+        themeCurObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-theme-setting'] });
+        syncCur();
+      }
     };
     // 选中某个主题 → 立即应用 + 保存。
     themeItems.forEach(el => {
@@ -10371,7 +10474,20 @@ function openPathExternal(path: string): void {
       return;
     }
     api.setEngine(selectedId, next);
+    syncHeadPills();
   });
+  initHeadPills();
+  // ⚙ 高级小面板:点击 = 固定展开(aria-expanded),Esc / 点外部收起;hover 展开由纯 CSS 负责
+  {
+    const btn = document.getElementById('btn-adv');
+    const group = document.getElementById('adv-group');
+    if (btn && group) {
+      const setPinned = (on: boolean) => btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+      btn.addEventListener('click', () => setPinned(btn.getAttribute('aria-expanded') !== 'true'));
+      document.addEventListener('pointerdown', (e) => { if (!group.contains(e.target as Node)) setPinned(false); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && btn.getAttribute('aria-expanded') === 'true') { setPinned(false); (btn as HTMLElement).focus(); } });
+    }
+  }
 
   const composer = document.getElementById('composer') as HTMLTextAreaElement;
   // IME composition 状态跟踪 —— e.isComposing 在某些中文输入法(微软拼音/搜狗)上可能卡 true,

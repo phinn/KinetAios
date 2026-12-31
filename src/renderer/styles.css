@@ -1608,7 +1608,7 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
    液态玻璃:半透明显著玻璃面板,透出底层背景渐变。*/
 .chat-head {
   padding: 4px 20px 3px; border-bottom: 1px solid var(--chat-head-line);
-  display: flex; flex-direction: column; gap: 2px; flex-shrink: 0;
+  display: flex; align-items: center; flex-shrink: 0;
   background: var(--surface-header, var(--bg-side));
   backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.4);
   -webkit-backdrop-filter: blur(var(--glass-blur, 16px)) saturate(1.4);
@@ -1623,64 +1623,61 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
 .ch-title .status { font-size: var(--fs-md); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 操作按钮:图标风格,低调 */
+.ch-head-sep { width: 1px; height: 16px; background: var(--border); flex-shrink: 0; margin: 0 4px; }
 .ch-actions { display: inline-flex; gap: 2px; flex-shrink: 0; }
 .ch-icon { padding: 4px; border-radius: var(--r-md); color: var(--text-faint); display: inline-flex; align-items: center; justify-content: center; }
 .ch-icon:hover { color: var(--text); background: var(--bg-elev); }
 .ch-icon-del:hover { color: var(--err); }
 
-/* ── 配置行 ── */
-.ch-config { padding-bottom: 0; }
+/* ── 标题行内胶囊组(引擎 / cwd)── */
 
 /* 环境胶囊:engine + cwd 视觉一体。
    毛玻璃胶囊材质 — 显著半透明 + blur,液态玻璃主题下透出底层渐变。
    cwd 默认收窄只露尾部路径;focus 时展开占满剩余空间,blur 回缩。*/
 .ch-env {
   display: inline-flex; align-items: center; gap: 0;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  padding: 2px 4px 2px 8px;
-  flex: 0 1 auto; min-width: 0; max-width: 75%;
-  transition: max-width var(--dur, 0.3s) var(--ease-out),
-              border-color var(--dur-fast, 0.15s) var(--ease-out),
-              background var(--dur-fast, 0.15s) var(--ease-out),
-              box-shadow var(--dur-fast, 0.15s) var(--ease-out);
+  flex: 0 1 auto; min-width: 0;
 }
-/* focus-within:整个胶囊不限宽度 + 边框微亮 + 表面略浓 */
-.ch-env:focus-within {
-  max-width: 100%;
-  background: var(--surface-chip-focus, rgba(255,255,255,.12));
-  border-radius: var(--r-lg);
+/* 引擎胶囊:色点 + 短名 + chevron;点击弹原生 select(隐藏) */
+.ch-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 8px 0 9px;
+  border-radius: 13px;
+  font-size: var(--fs-md); font-weight: 500; color: var(--text);
+  background: var(--surface-chip-soft, var(--bg-input));
+  cursor: pointer; user-select: none; white-space: nowrap; flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out);
 }
-.ch-env select { all: unset; font-size: var(--fs-lg); font-weight: 500; color: var(--text); cursor: pointer; padding: 3px 6px; border-radius: var(--r-sm); white-space: nowrap; flex-shrink: 0; }
-.ch-env select:hover { background: var(--surface-chip-soft, var(--bg-input)); }
+.ch-pill:hover { background: var(--surface-chip-hover, var(--bg-elev)); }
+.ch-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ch-pill svg { color: var(--text-faint); margin-right: -3px; }
+.ch-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 60%, transparent); }
+.ch-pill[data-engine="directV2"] .ch-pill-dot { background: #bf5af2; box-shadow: 0 0 6px rgba(191,90,242,.6); }
+/* cwd 胶囊:目录名(中段省略),hover 出现改目录按钮;完整路径在 title */
+.ch-cwd {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 4px 0 8px;
+  border-radius: 13px;
+  font-size: var(--fs-md); color: var(--text-dim);
+  min-width: 0; max-width: 260px;
+  cursor: text; white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.ch-cwd:hover, .ch-cwd:focus-visible { background: var(--surface-chip-soft, var(--bg-input)); color: var(--text); }
+.ch-cwd:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ch-cwd-icon { display: inline-flex; color: var(--text-faint); flex-shrink: 0; }
+.ch-cwd-name { font-family: ui-monospace, "Cascadia Code", monospace; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ch-cwd-pick { display: none; padding: 3px; border-radius: var(--r-sm); color: var(--text-faint); flex-shrink: 0; }
+.ch-cwd:hover .ch-cwd-pick, .ch-cwd-pick:focus-visible { display: inline-flex; }
+.ch-cwd-pick:hover { color: var(--text); background: var(--bg-elev); }
 .ch-env-sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; margin: 0 4px; }
-/* cwd:默认中等宽度露尾部路径;focus 时展开到至少 320px */
-.ch-env .cwd {
-  all: unset; font-size: var(--fs-md); color: var(--text-dim);
-  font-family: ui-monospace, "Cascadia Code", monospace;
-  width: 140px; flex: 0 1 140px;
-  padding: 3px 4px;
-  direction: rtl; text-align: left;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  transition: flex var(--dur, 0.3s) var(--ease-out),
-              width var(--dur, 0.3s) var(--ease-out);
-}
-.ch-env .cwd:focus {
-  flex: 1 0 320px; width: auto;
-  direction: ltr;
-  color: var(--text);
-}
-.ch-env .cwd::placeholder { color: var(--text-faint); }
-.ch-env .cwd-pick { flex: 0 0 auto; padding: 3px; border-radius: var(--r-sm); color: var(--text-faint); display: inline-flex; }
-.ch-env .cwd-pick:hover { color: var(--text); background: var(--bg-input); }
 
 /* Tab 组:下划线 segmented 风格 */
-.ch-tabs { display: inline-flex; gap: 0; margin-left: auto; flex-shrink: 0; }
-.cht { font: inherit; font-size: var(--fs-lg); padding: 5px 10px 7px; background: transparent; border: none; border-bottom: 2px solid transparent; border-radius: 0; color: var(--text-dim); cursor: default; transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); position: relative; }
-.cht:active { transform: scale(0.96); }
-.cht:hover { color: var(--text); }
-.cht.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
+.ch-tabs { display: inline-flex; gap: 2px; margin-left: auto; flex-shrink: 0; padding: 2px; border-radius: var(--r-lg); background: var(--surface-chip-soft, var(--bg-input)); }
+.cht { font: inherit; width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; background: transparent; border: none; border-radius: var(--r-sm); color: var(--text-dim); cursor: default; transition: color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); position: relative; }
+.cht:active { transform: scale(0.94); }
+.cht:hover { color: var(--text); background: var(--surface-chip-hover, var(--bg-elev)); }
+.cht.active { color: var(--text); background: var(--surface-chip-active, var(--bg-elev)); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
 
 /* chat-content 包 #turns + #input;chat-files-pane 内联文件浏览器。两者互斥(由 tab 切换)。 */
 .chat-content { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
@@ -2957,6 +2954,29 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
   background: var(--surface-chip-soft, rgba(255,255,255,.10));
 }
 .composer-bar .tool:active { transform: scale(0.92); }
+/* ── 高级小面板(⚙):子模型 / 配置档 / 上下文模式 / 余额。hover 或 focus-within 展开,纯 CSS,无 JS 状态 ── */
+.adv-group { position: relative; display: inline-flex; flex-shrink: 0; }
+.adv-toggle { opacity: 0.75; }
+.adv-toggle[aria-expanded="true"], .adv-group:hover .adv-toggle, .adv-group:focus-within .adv-toggle { opacity: 1; color: var(--text); background: var(--surface-chip-soft, rgba(255,255,255,.10)); }
+.adv-pop {
+  position: absolute; bottom: 100%; right: 0; margin-bottom: 6px;
+  min-width: 230px; padding: 8px;
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg); z-index: 60;
+  opacity: 0; transform: translateY(4px); pointer-events: none; visibility: hidden;
+  transition: opacity var(--dur-fast, 0.15s) var(--ease-out, ease-out), transform var(--dur-fast, 0.15s) var(--ease-out, ease-out), visibility 0s linear var(--dur-fast, 0.15s);
+}
+.adv-group:hover .adv-pop, .adv-group:focus-within .adv-pop, .adv-toggle[aria-expanded="true"] + .adv-pop {
+  opacity: 1; transform: none; pointer-events: auto; visibility: visible;
+  transition-delay: 0s;
+}
+.adv-row { display: grid; grid-template-columns: 84px 1fr; align-items: center; gap: 8px; }
+.adv-row-profile:has(.js-hidden) { display: none; }
+.adv-lbl { font-size: var(--fs-sm); color: var(--text-dim); white-space: nowrap; }
+.adv-pop .model-pill { width: 100%; min-width: 0; max-width: none; background: var(--bg-input); border-color: var(--border); color: var(--text); }
+.adv-pop .btn-balance { width: auto; height: 26px; gap: 6px; padding: 0 10px; justify-self: start; font-size: var(--fs-sm); border-color: var(--border); }
+.adv-pop .balance-pop { position: static; margin-top: 2px; }
 .composer-bar .tool .lbl { display: none; }
 .composer-bar .model-pill { flex: 0 1 auto; min-width: 80px; max-width: 160px; font-size: var(--fs-md); padding: 3px 8px; border-radius: var(--r-xl); border-color: transparent; background: transparent; font-family: ui-monospace, "Cascadia Code", monospace; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; height: 24px; line-height: 18px; font-variant-numeric: tabular-nums; transition: border-color var(--dur-fast) var(--ease-out), background var(--dur-fast) var(--ease-out); }
 /* 平权化:model/ctx 两个 pill 默认无框,hover 浮现 chip,与右区幽灵化节奏统一 */
@@ -3082,6 +3102,29 @@ mark.chat-hit.chat-cur { background: var(--accent); color: var(--bg, #fff); box-
  * 现在:.sb-theme-grid 九宫格挂在 sb-more-menu 末分区,.sb-theme-item = 色板+主题名。
  * tp-swatch 色板类保留复用(色值不受容器影响)。 */
 .sb-theme-grid { grid-template-columns: repeat(3, 1fr); }
+/* 「外观」折叠分区:<details> 默认收起,summary = 分区 label + 当前主题名 + chevron。
+ * 九宫格 + 减少透明度只在展开时出现,菜单高度少 ~110px。 */
+.sb-more-details { margin-top: 4px; }
+.sb-more-details > summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: flex; align-items: center; gap: 8px;
+  font-size: var(--fs-sm); color: var(--text-dim); padding: 0 0 8px;
+  text-transform: uppercase; letter-spacing: .8px;
+}
+.sb-more-details > summary::-webkit-details-marker { display: none; }
+.sb-more-details > summary:hover { color: var(--text); }
+.sb-more-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.sb-more-summary-cur {
+  text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--text);
+  background: var(--surface-chip-soft, var(--bg-input)); border-radius: 999px; padding: 1px 8px;
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sb-more-details > summary > svg:last-child { margin-left: auto; color: var(--text-faint); transition: transform var(--dur-fast) var(--ease-out); }
+.sb-more-details[open] > summary > svg:last-child { transform: rotate(90deg); }
+.sb-more-details[open] > summary { padding-bottom: 6px; }
+.sb-more-details .sb-theme-grid { margin-bottom: 6px; }
+.sb-appearance-foot { grid-template-columns: 1fr; }
+.sb-appearance-foot .sb-more-item { width: 100%; justify-content: flex-start; }
 .sb-theme-item {
   display: flex; flex-direction: row; align-items: center; gap: 7px;
   padding: 7px 9px; border-radius: var(--r-md); border: 1px solid transparent;
@@ -6832,7 +6875,6 @@ select:focus-visible {
   /* 分割线/divider 缩窄 */
   .composer-bar .bar-divider { margin: 0 1px; }
   /* chat-head 配置区收紧 */
-  .ch-config { gap: 4px; }
   /* NEXUS overlay 适配窄窗口 */
   .nexus-overlay { width: calc(100% - 32px); max-width: none; right: 16px; }
   /* live-panel 适配窄窗口 */
@@ -6899,11 +6941,10 @@ select:focus-visible {
   to   { transform: scale(1.5); opacity: 0; }
 }
 
-/* tab 切换 slide 指示器 / Tab slide indicator */
-.cht.active {
-  position: relative;
-}
-.cht.active::after {
+/* tab 切换 slide 指示器 / Tab slide indicator(图标 tab:禁用下划线,用底色表示) */
+.cht.active { position: relative; }
+.cht.active::after { display: none; }
+.ch-tabs-text .cht.active::after {
   content: '';
   position: absolute;
   bottom: -2px;
