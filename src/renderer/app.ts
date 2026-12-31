@@ -6,7 +6,7 @@ import { t, engineLabel, setPluginEngineLabels, LANGS, type Lang } from '../shar
 import { swapBaseUrlForProtocol } from '../shared/providerEndpoints';
 import { formatUsageStats } from '../shared/usage-format';
 import { engineColor } from './engine-colors';
-import type { ApprovalPolicy, AppSettings, AuthSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, TeamInfo, TeamOverview, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
+import type { ApprovalPolicy, AppSettings, AuthSettings, ChatMsg, Conversation, ContextMode, EngineKind, GitSnapshot, IntentInfo, KinetAPI, MemorySyncResult, PipelineStage, SkillInfo, ToolCatalogPayload, TeamInfo, TeamOverview, TeamMemberInfo, TeamEvent, MemberStatus, Turn, WorkflowState } from '../shared/types';
 import { renderMarkdown as md, decodeHTMLEntities } from './markdown';
 import { uxToast } from './ux-toast';
 import { trapFocus, saveFocus } from './focus-manager';
@@ -171,6 +171,10 @@ let localMcpServerCache: AppSettings['localMcpServer'] = { enabled: false, port:
 let remoteMcpServersCache: AppSettings['remoteMcpServers'] = [];
 // 插件禁用列表缓存(由插件面板通过 pluginToggle IPC 直接修改,save settings 时原样回写)。
 let disabledPluginsCache: string[] = [];
+// 工具开关缓存(设置页「工具」面板维护;关闭的工具名列表,空 = 全部开启)
+let disabledToolsCache: string[] = [];
+// 工具目录(分组 + 每个工具描述/token),由 main 侧 tool-list IPC 返回
+let toolCatalogCache: ToolCatalogPayload | null = null;
 let lastSettingsSnapshot: AppSettings | null = null; // v3.1: 最近一次拉取的完整 settings(readSettingsForm 原样透传 pluginSettings 用)
 // 模型配置档缓存(设置页保存时原样回写,不在 readSettingsForm 里从 DOM 读)
 let profileCache: any[] = [];
@@ -1784,6 +1788,97 @@ function parseMcpForm(container: HTMLElement): NonNullable<AppSettings['mcpServe
   const token = q<HTMLInputElement>('.mcf-token').value.trim();
   return { name, type, command, ...(args.length ? { args } : {}), ...(Object.keys(env).length ? { env } : {}), ...(token ? { token } : {}) };
 }
+// ── 设置页「工具」面板:按细分组列出全部可用工具,每个工具一个开关 ──
+// 关闭的工具写进 settings.disabledTools → 主进程 allTools/各引擎/子 agent 工具包统一过滤。
+function toolGroupLabel(g: { id: string; label: string }): string {
+  const k = `toolGroup.${g.id}`;
+  const v = tr(k);
+  return v === k ? g.label : v; // i18n 缺键时回退 main 返回的中文组名
+}
+
+async function persistDisabledTools(next: string[]): Promise<void> {
+  const uniq = [...new Set(next)];
+  const prev = disabledToolsCache;
+  disabledToolsCache = uniq;
+  try {
+    await saveSettingsMut((st) => { st.disabledTools = uniq; });
+  } catch {
+    disabledToolsCache = prev; // 保存失败回滚,界面与磁盘保持一致
+  }
+}
+
+async function initToolSwitches(root: HTMLElement, onSaved?: () => void): Promise<void> {
+  const listEl = root.querySelector<HTMLElement>('#s-tool-list');
+  const filterEl = root.querySelector<HTMLInputElement>('#s-tool-filter');
+  const countEl = root.querySelector<HTMLElement>('#s-tool-count');
+  if (!listEl) return;
+  let payload: ToolCatalogPayload;
+  try {
+    payload = await api.listTools();
+    toolCatalogCache = payload;
+  } catch {
+    listEl.textContent = tr('settings.tools.loadFail');
+    return;
+  }
+  const visibleTools = (g: ToolCatalogPayload['groups'][number]): ToolCatalogPayload['groups'][number]['tools'] => {
+    const q = (filterEl?.value ?? '').trim().toLowerCase();
+    if (!q) return g.tools;
+    return g.tools.filter((t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
+  };
+  const render = (): void => {
+    const offSet = new Set(disabledToolsCache);
+    const groupsHtml = payload.groups.map((g) => {
+      const tools = visibleTools(g);
+      if (!tools.length) return '';
+      const allOn = tools.every((t) => !offSet.has(t.name));
+      const rows = tools.map((t) => {
+        const off = offSet.has(t.name);
+        return `<label class="tool-row${off ? ' is-off' : ''}" title="${esc(t.description)}">`
+          + `<span class="switch"><input type="checkbox" data-tool-name="${esc(t.name)}" ${off ? '' : 'checked'} /><span class="track"><span class="thumb"></span></span></span>`
+          + `<span class="tool-row-main"><span class="tool-row-head"><code class="tool-row-name">${esc(t.name)}</code>`
+          + (t.core ? `<span class="tool-badge">${esc(tr('settings.tools.coreBadge'))}</span>` : '')
+          + `<span class="tool-row-meta">${t.tokens} tok</span></span>`
+          + `<span class="tool-row-desc">${esc(t.description)}</span></span></label>`;
+      }).join('');
+      return `<div class="tool-group" data-group="${esc(g.id)}">`
+        + `<div class="tool-group-head"><span class="tool-group-name">${esc(toolGroupLabel(g))}</span>`
+        + `<span class="tool-group-meta">${tools.length} · ${g.tokens} tok</span>`
+        + `<button type="button" class="ghost btn-sm tool-group-toggle" data-group-toggle="${esc(g.id)}">${esc(allOn ? tr('settings.tools.groupOff') : tr('settings.tools.groupOn'))}</button></div>`
+        + `<div class="tool-group-rows">${rows}</div></div>`;
+    }).join('');
+    listEl.innerHTML = groupsHtml || `<div class="field-desc">${esc(tr('settings.tools.empty'))}</div>`;
+    if (countEl) {
+      const total = payload.total;
+      const offN = payload.groups.reduce((n, g) => n + g.tools.filter((t) => offSet.has(t.name)).length, 0);
+      countEl.textContent = tr('settings.tools.count', { on: total - offN, total });
+    }
+  };
+  const commit = (next: string[]): void => {
+    void persistDisabledTools(next).then(() => { render(); onSaved?.(); });
+  };
+  listEl.addEventListener('change', (e) => {
+    const cb = e.target as HTMLInputElement;
+    const name = cb?.dataset?.toolName;
+    if (!name) return;
+    commit(cb.checked ? disabledToolsCache.filter((x) => x !== name) : [...disabledToolsCache, name]);
+  });
+  listEl.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-group-toggle]');
+    if (!btn) return;
+    const g = payload.groups.find((x) => x.id === btn.dataset.groupToggle);
+    if (!g) return;
+    const names = visibleTools(g).map((t) => t.name);
+    if (!names.length) return;
+    const offSet = new Set(disabledToolsCache);
+    const allOn = names.every((n) => !offSet.has(n));
+    commit(allOn ? [...disabledToolsCache, ...names] : disabledToolsCache.filter((n) => !names.includes(n)));
+  });
+  filterEl?.addEventListener('input', render);
+  root.querySelector('#s-tool-all-on')?.addEventListener('click', () => commit([]));
+  root.querySelector('#s-tool-all-off')?.addEventListener('click', () => commit(payload.groups.flatMap((g) => g.tools.map((t) => t.name))));
+  render();
+}
+
 async function renderMcpManager(container: HTMLElement): Promise<void> {
   const [list, settings] = await Promise.all([api.listMcp(), api.getSettings()]);
   mcpServersCache = settings.mcpServers ?? [];
@@ -7302,6 +7397,7 @@ async function showSettings() {
   localMcpServerCache = s.localMcpServer ?? { enabled: false, port: 18109, token: '' };
   remoteMcpServersCache = s.remoteMcpServers ?? [];
   disabledPluginsCache = s.disabledPlugins ?? [];
+  disabledToolsCache = Array.isArray(s.disabledTools) ? s.disabledTools.filter((x): x is string => typeof x === 'string') : [];
   // 接力链缓存必须在 markClean() 之前回填!markClean 会用 readSettingsForm() 覆写
   // lastSettingsSnapshot,而 readSettingsForm 读的正是 goalChainCache —— 若此时缓存
   // 还是模块初始值 [],快照被毒化成空链,随后 L5900 处的回填再读毒化快照 ⇒ 链被清空。
@@ -7329,6 +7425,7 @@ async function showSettings() {
         <button class="s-tab active" data-stab="model">${tr('settings.tab.model')}</button>
         <button class="s-tab" data-stab="appearance">${tr('settings.tab.appearance')}</button>
         <button class="s-tab" data-stab="engine">${tr('settings.tab.engine')}</button>
+        <button class="s-tab" data-stab="tools">${tr('settings.tab.tools')}</button>
         <button class="s-tab" data-stab="mcp">${tr('settings.tab.mcp')}</button>
         <button class="s-tab" data-stab="advanced">${tr('settings.tab.advanced')}</button>
         <button class="s-tab" data-stab="security">${tr('settings.tab.security')}</button>
@@ -7566,6 +7663,21 @@ async function showSettings() {
         <div class="field-desc">${tr('settings.hooks.desc')}</div>
       </div>
       </div><!-- /engine panel -->
+
+      <div class="s-tab-panel" data-panel="tools" style="display:none">
+      <div class="s-section">
+        <h3>${tr('settings.tools.title')}</h3>
+        <div class="field-desc tool-switch-desc">${tr('settings.tools.desc')}</div>
+        <div class="tool-switch-bar">
+          <input id="s-tool-filter" class="tool-switch-filter" type="text" placeholder="${esc(tr('settings.tools.search'))}" spellcheck="false" />
+          <button type="button" id="s-tool-all-on" class="ghost btn-sm">${tr('settings.tools.allOn')}</button>
+          <button type="button" id="s-tool-all-off" class="ghost btn-sm">${tr('settings.tools.allOff')}</button>
+          <span id="s-tool-count" class="tool-switch-count"></span>
+        </div>
+        <div class="field-desc tool-switch-desc">${tr('settings.tools.hint')}</div>
+        <div id="s-tool-list" class="tool-switch-list">${tr('common.loading')}</div>
+      </div>
+      </div><!-- /tools panel -->
 
       <div class="s-tab-panel" data-panel="advanced" style="display:none">
       <div class="s-section">
@@ -8040,6 +8152,8 @@ async function showSettings() {
   });
   // ── MCP tab:管理面板(与 composer 弹层共用 renderMcpManager)──
   void renderMcpManager(document.getElementById('s-mcp-manager')!);
+  // ── 工具 tab:分组工具开关(切完立即持久化,并刷新脏检测基线)──
+  void initToolSwitches(root, () => { markClean(); });
 
   // ── Token 随机生成 ──
   document.getElementById('s-mcp-gentoken')!.onclick = () => {
@@ -9247,6 +9361,7 @@ function readSettingsForm(): AppSettings {
     voiceAutoSend: (document.getElementById('s-voice-auto') as HTMLInputElement).checked,
     autoLoadSkills: (document.getElementById('s-auto-skills') as HTMLInputElement).checked,
     lazyToolLoading: (document.getElementById('s-lazy-tools') as HTMLInputElement)?.checked !== false,
+    disabledTools: disabledToolsCache,
     compactMeta: (document.getElementById('s-compact-meta') as HTMLInputElement)?.checked ?? current?.compactMeta === true,
     convPeekTip: (document.getElementById('s-conv-peek') as HTMLInputElement)?.checked ?? current?.convPeekTip !== false,
     v3DeepBackground: (() => {

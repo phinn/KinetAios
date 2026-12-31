@@ -23,7 +23,7 @@ import type { Tool, ToolCtx } from './tools';
 // 引导文案受 settings.codemodeNudgeEnabled 控制(关掉 → 回落旧文案)。settings 不反向依赖本模块,无环。
 import { getSettings } from './settings';
 // A 方案:嵌套工具声明也走工具目录口径(核心给完整签名,扩展只给分组名字索引)。
-import { planToolset, TOOL_GROUP_LABELS, type ToolGroup } from './tool-catalog';
+import { planToolset, uiToolGroupOf, UI_TOOL_GROUP_LABELS, UI_TOOL_GROUP_ORDER } from './tool-catalog';
 
 // ── 类型(与 pi-codemode 解耦的本地最小形状,避免 CJS 侧顶层 type import 编译问题)──
 interface CodemodeCallLog { name: string; status: string; durationMs: number }
@@ -193,10 +193,18 @@ function splitDeclarations(tools: readonly Tool[], lazy: boolean): { full: Tool[
   const plan = planToolset(list, { lazy: true });
   if (!plan.lazy) return { full: list, index: '', mode: 'full' };
   const full = plan.catalog.core.filter((t) => t.name !== 'codemode');
+  // 细分组(与设置页「工具」面板同一套分组):文档/硬件/调研从 ext 拆出,索引行更好读
+  const byGroup = new Map<string, string[]>();
+  for (const e of plan.catalog.extended) {
+    const g = uiToolGroupOf(e.tool.name);
+    const arr = byGroup.get(g);
+    if (arr) arr.push(e.tool.name); else byGroup.set(g, [e.tool.name]);
+  }
   const lines: string[] = [];
-  for (const [group, names] of Object.entries(plan.catalog.groups)) {
-    if (!names.length) continue;
-    lines.push(`// ${group} ${TOOL_GROUP_LABELS[group as ToolGroup] ?? group}(${names.length}): ${names.join(', ')}`);
+  for (const g of UI_TOOL_GROUP_ORDER) {
+    const names = byGroup.get(g);
+    if (!names || !names.length) continue;
+    lines.push(`// ${g} ${UI_TOOL_GROUP_LABELS[g]}(${names.length}): ${names.join(', ')}`);
   }
   const index = `\n\n// ── 扩展工具索引(未展开完整签名,节省上下文)──\n` +
     `// 上面没有的工具仍可直接 \`tools.<工具名>(参数)\` 调用;需要参数说明时先(在脚本外)调用 tool_help({ name }) 查看 schema。\n` +

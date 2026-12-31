@@ -4853,7 +4853,7 @@ export function builtinTools(): Tool[] {
 // 子 agent 的 readOnlyTools() 不含插件 —— 子 agent 只信内置只读集,沙箱边界明确。
 // channelFilter:按会话来源通道过滤 —— feishu/wecom_send_file 只在对应通道会话可见
 // (2026-09-22 教训:本地频道会话里 LLM 看到这俩工具,把"直接发给我"误执行成调发送工具)。
-export function allTools(channel?: 'feishu' | 'wecom'): Tool[] {
+export function allTools(channel?: 'feishu' | 'wecom', opts?: { includeDisabled?: boolean }): Tool[] {
   // 延迟 require:plugins.ts 引用了 app.getPath,只在 main 进程跑;renderer 不会走到这。
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { pluginTools } = require('./plugins') as typeof import('./plugins');
@@ -4862,8 +4862,29 @@ export function allTools(channel?: 'feishu' | 'wecom'): Tool[] {
   const { getSettings } = require('./settings') as typeof import('./settings');
   const skillTools: Tool[] = getSettings().autoLoadSkills ? [loadSkillTool] : [];
   const all = [...builtinTools(), ...pluginTools(), ...customTools(), ...skillTools];
-  if (!channel) return all.filter((t) => t.name !== 'feishu_send_file' && t.name !== 'wecom_send_file');
-  return all.filter((t) => channel === 'feishu' ? t.name !== 'wecom_send_file' : t.name !== 'feishu_send_file');
+  const picked = !channel
+    ? all.filter((t) => t.name !== 'feishu_send_file' && t.name !== 'wecom_send_file')
+    : all.filter((t) => channel === 'feishu' ? t.name !== 'wecom_send_file' : t.name !== 'feishu_send_file');
+  // 工具开关:设置页被关掉的工具不进模型工具表(设置页列目录时用 includeDisabled 拿全量)
+  return opts?.includeDisabled ? picked : filterDisabledTools(picked);
+}
+
+/** 设置里被关闭的工具名(容错:设置未加载/字段非法时返回空数组 = 不过滤)。 */
+export function disabledToolNames(): string[] {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { getSettings } = require('./settings') as typeof import('./settings');
+    const list = getSettings().disabledTools;
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && !!x) : [];
+  } catch { return []; }
+}
+
+/** 工具开关过滤:被用户关闭的工具从工具表移除(主工具表 / 子 agent 工具包 / MCP 合并后统一走这里)。 */
+export function filterDisabledTools(tools: Tool[]): Tool[] {
+  const off = disabledToolNames();
+  if (!off.length) return tools;
+  const set = new Set(off);
+  return tools.filter((t) => !set.has(t.name));
 }
 
 // 子 agent 用的只读工具集 —— 不含 dispatch_agent(防无限递归)、不含 shell/write/edit(子 agent 只读)。
@@ -4873,7 +4894,7 @@ export function readOnlyTools(bbCtx?: { teamId?: string }): Tool[] {
   const tools = [readFile, grep, glob, repoMapTool, skillCheckTool, usageStatsTool, grepToolOutputTool, webFetch, webSearch, recallMemory, gitDiff, recallFact];
   // 团队黑板:member 可读共享工作区(notes/artifacts + 已缓存文件)。写侧由 host 自动落黑板。
   if (bbCtx?.teamId) tools.push(buildBlackboardReadTool(bbCtx.teamId));
-  return tools;
+  return filterDisabledTools(tools);
 }
 
 // 团队进化 3:成员工具包按角色发放(不再一律只读),写权限仍受严格边界约束。
@@ -4891,14 +4912,14 @@ export function memberTools(opts: { teamId?: string; toolkit?: RoleToolkit; writ
     if (opts.ask !== false) base.push(buildTeamAskTool(opts.teamId));
   }
   if (opts.toolkit === 'visual') {
-    return [
+    return filterDisabledTools([
       ...base,
       browserNavigateTool, browserSnapshotTool, browserClickTool, browserTypeTool, browserSelectTool,
       browserEvalTool, browserScreenshotTool, browserTabsTool, screenshot, screenshot_window, verifyVisual, videoGen,
-    ];
+    ]);
   }
   if (opts.writable) {
-    return [...base, writeFile, editFile, shell];
+    return filterDisabledTools([...base, writeFile, editFile, shell]);
   }
   return base;
 }

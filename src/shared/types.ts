@@ -597,6 +597,8 @@ export type AppSettings = {
   autoLoadSkills: boolean;
   /** P2-3: 按需工具检索 — 开(默认):核心工具常驻,扩展工具(MCP/插件/低频内置)经 tool_search/tool_help 按需启用;关:全量工具直接暴露 */
   lazyToolLoading: boolean;
+  /** 工具开关:被关闭的工具名列表(空 = 全部开启)。关闭后该工具不进模型工具表/目录/子 agent 工具包/codemode 嵌套工具表 */
+  disabledTools?: string[];
   /** 紧凑模式:hover 才显示 turn 元信息行(耗时/token/费用),默认常驻 */
   compactMeta: boolean;
   /** 侧栏频道速览 tooltip:hover 任务条目弹出全景浮层;关闭则不弹(默认开) */
@@ -1385,6 +1387,29 @@ export interface RevenueItem {
 }
 
 // The API the preload exposes to the renderer via contextBridge (window.kinet).
+/** 设置页「工具」面板的目录项与分组(main 侧 tool-list IPC 产出)。 */
+export interface ToolCatalogItem {
+  name: string;
+  description: string;
+  readOnly: boolean;
+  /** 该工具 schema 估算 token(与上下文账单同口径) */
+  tokens: number;
+  /** 是否属于核心常驻集(CORE_TOOL_NAMES + codemode) */
+  core: boolean;
+}
+export interface ToolCatalogGroup {
+  id: string;
+  label: string;
+  count: number;
+  tokens: number;
+  tools: ToolCatalogItem[];
+}
+export interface ToolCatalogPayload {
+  total: number;
+  totalTokens: number;
+  groups: ToolCatalogGroup[];
+}
+
 export interface KinetAPI {
   getConversations(): Promise<Conversation[]>;
   // 卡死取证:启动 renderer 心跳(main 侧停摆 >5s 抓调用栈,见 freeze watchdog)
@@ -1609,6 +1634,8 @@ export interface KinetAPI {
   rulesGenerate(cfg: RuleConfig): Promise<{ ok: boolean; content?: string; error?: string }>;
   // ── 自定义工具 ──
   customToolList(): Promise<{ ok: boolean; items?: CustomTool[]; error?: string }>;
+  /** 设置页「工具」面板:按细分组列出全部可用工具(含内置/插件/自定义/codemode/MCP),供逐个开关 */
+  listTools(): Promise<ToolCatalogPayload>;
   customToolSave(t: CustomTool): Promise<{ ok: boolean; error?: string }>;
   customToolDelete(id: string): Promise<{ ok: boolean; error?: string }>;
   // ── 记忆时间线 ──

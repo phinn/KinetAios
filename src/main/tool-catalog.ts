@@ -17,6 +17,7 @@
 // 纯函数 + 纯 Node(无 electron),便于单测。
 
 import type { Tool } from './tools';
+import type { ToolCatalogPayload } from '../shared/types';
 
 export type ToolGroup = 'search' | 'memory' | 'agents' | 'computer' | 'im' | 'automation' | 'media' | 'ext';
 
@@ -46,6 +47,48 @@ export function toolGroupOf(name: string): ToolGroup {
   if (/^(wecom_|feishu_)/.test(n)) return 'im';
   if (/^(video_gen)/.test(n)) return 'media';
   if (/^(cron_|skill_check|trust_report|usage_stats|git_diff)/.test(n)) return 'automation';
+  return 'ext';
+}
+
+// ── 设置页「工具」分组 + codemode 索引分组:比检索分组更细(把 ext 里的文档/硬件/调研拆出来)──
+export type UiToolGroup =
+  | 'core' | 'agents' | 'computer' | 'memory' | 'docs' | 'hardware'
+  | 'research' | 'automation' | 'im' | 'media' | 'mcp' | 'ext';
+
+export const UI_TOOL_GROUP_ORDER: readonly UiToolGroup[] = [
+  'core', 'agents', 'computer', 'memory', 'docs', 'hardware',
+  'research', 'automation', 'im', 'media', 'mcp', 'ext',
+];
+
+export const UI_TOOL_GROUP_LABELS: Record<UiToolGroup, string> = {
+  core: '核心',
+  agents: '多代理 / 团队 / 工作流',
+  computer: '桌面 / 浏览器自动化',
+  memory: '记忆',
+  docs: '文档 / 表格 / 办公',
+  hardware: '硬件 / 物联网 / 嵌入式',
+  research: '调研 / 营销',
+  automation: '自动化 / 技能 / 账本',
+  im: 'IM 发送 / 审批',
+  media: '媒体生成',
+  mcp: 'MCP 工具',
+  ext: '其它扩展(插件 / 自定义)',
+};
+
+/** 设置页/目录索引用的细分组(纯函数,按工具名前缀归类;核心集与 codemode 归 core)。 */
+export function uiToolGroupOf(name: string): UiToolGroup {
+  const n = String(name ?? '');
+  if (n.startsWith('mcp__')) return 'mcp';
+  if (CORE_TOOL_NAMES.has(n) || n === 'codemode') return 'core';
+  if (/^(browser_|mouse_|keyboard_|ax_|screenshot|verify_visual)/.test(n)) return 'computer';
+  if (/^(team_|spawn_team|assemble_team|dispatch_agent|workflow_|remote_agent|job_|job_result|board_list)/.test(n)) return 'agents';
+  if (/^(memory_|remember_|recall_|lesson_manage)/.test(n)) return 'memory';
+  if (/^(wecom_|feishu_)/.test(n)) return 'im';
+  if (/^(video_gen)/.test(n)) return 'media';
+  if (/^(cron_|skill_check|trust_report|usage_stats|git_diff)/.test(n)) return 'automation';
+  if (/^(arduino_|serial_|modbus_|mqtt_|ble_|i2c_scan|gpio_|power_check|scope_diag|sigrok_|ota_|pio_|sensor_|lib_|nest_|vnc_)/.test(n)) return 'hardware';
+  if (/^(weather_brief|airspace_check|flight_plan|compliance_check|market_search|hn_search|reddit_hot|seo_audit|funnel_calc|keyword_expand|appstore_lookup)/.test(n)) return 'research';
+  if (/^(create_doc|read_doc|excel_|pdf_|create_pdf|ocr_image|word_com|markdown_to_html|convert_format|csv_|batch_text|batch_rename|outlook_)/.test(n)) return 'docs';
   return 'ext';
 }
 
@@ -111,6 +154,47 @@ function fuzzyNameScore(query: string, name: string): number {
     pos = found + 1;
   }
   return score;
+}
+
+/**
+ * 设置页「工具」面板数据:按细分组列出全部工具(名称/描述/只读/token 估算/是否核心)。
+ * 纯函数,main 侧 tool-list IPC 与单测共用。
+ */
+export function buildToolListPayload(tools: readonly Tool[]): ToolCatalogPayload {
+  const seen = new Set<string>();
+  const byGroup = new Map<string, ToolCatalogPayload['groups'][number]['tools']>();
+  let totalTokens = 0;
+  const unique: Tool[] = [];
+  for (const t of tools) {
+    if (seen.has(t.name)) continue;
+    seen.add(t.name);
+    unique.push(t);
+    const gid = uiToolGroupOf(t.name);
+    const tokens = estimateToolTokens([t]);
+    totalTokens += tokens;
+    const item: ToolCatalogPayload['groups'][number]['tools'][number] = {
+      name: t.name,
+      description: String(t.description ?? ''),
+      readOnly: t.readOnly === true,
+      tokens,
+      core: CORE_TOOL_NAMES.has(t.name) || t.name === 'codemode',
+    };
+    const arr = byGroup.get(gid);
+    if (arr) arr.push(item); else byGroup.set(gid, [item]);
+  }
+  const groups = UI_TOOL_GROUP_ORDER
+    .map((gid) => {
+      const list = byGroup.get(gid) ?? [];
+      return {
+        id: gid,
+        label: UI_TOOL_GROUP_LABELS[gid],
+        count: list.length,
+        tokens: list.reduce((n, t) => n + t.tokens, 0),
+        tools: list,
+      };
+    })
+    .filter((g) => g.tools.length > 0);
+  return { total: unique.length, totalTokens, groups };
 }
 
 /**

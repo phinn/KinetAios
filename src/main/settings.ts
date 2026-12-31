@@ -57,6 +57,7 @@ const DEFAULTS: AppSettings = {
   voiceAutoSend: false,
   autoLoadSkills: false, // 自动加载 Skills 默认关(用户显式打开才注入目录 + 注册 load_skill 工具)
   lazyToolLoading: true, // P2-3: 按需工具检索默认开(核心常驻 + 扩展工具经 tool_search 启用;关 = 全量直接暴露)
+  disabledTools: [], // 工具开关:被关闭的工具名列表(空 = 全部开启;设置页「工具」分组开关维护)
   compactMeta: false, // 紧凑模式默认关:hover 才显示 turn 元信息行(耗时/token/费用),默认常驻
   convPeekTip: false, // 频道速览 tooltip 默认关:悬停弹浮层嫌挡的可手动开
   v3DeepBackground: true, // V3 deep 任务默认转后台 Job(会话立即解锁;关 → 同步阻塞旧行为)

@@ -29,7 +29,9 @@ import { currentProvider } from '../glm';
 import { listSkills, readSkillSource, saveSkillSource } from '../skills';
 import { mcp } from '../mcp';
 import { localMcpServer } from '../mcp-server';
-import { allTools } from '../tools';
+import { allTools, type Tool } from '../tools';
+import { codemodeTool } from '../codemode';
+import { buildToolListPayload } from '../tool-catalog';
 import { killAgentChrome } from '../cdp';
 import { binEnv } from '../engines';
 import { TaskManager, type TaskManagerEmitter } from '../TaskManager';
@@ -75,6 +77,14 @@ export async function transcribeViaOpenAI(
 }
 
 export function register(): void {
+  // ── 设置页「工具」面板:按细分组列出全部可用工具,供逐个开关(disabledTools)──
+  ipcMain.handle('tool-list', async () => {
+    const builtin = allTools(undefined, { includeDisabled: true });
+    let mcpTools: Tool[] = [];
+    try { mcpTools = await mcp.directTools(0); } catch { /* MCP 未连接/启动失败 → 只列内置工具 */ }
+    return buildToolListPayload([...builtin, codemodeTool, ...mcpTools]);
+  });
+
   // ── 自定义工具 ──
   ipcMain.handle('custom-tool-list', () => {
     try {

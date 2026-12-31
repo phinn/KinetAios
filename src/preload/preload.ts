@@ -178,6 +178,7 @@ const api: KinetAPI = {
   rulesGenerate: (cfg) => ipcRenderer.invoke('rules-generate', cfg),
   // 自定义工具
   customToolList: () => ipcRenderer.invoke('custom-tool-list'),
+  listTools: () => ipcRenderer.invoke('tool-list'),
   customToolSave: (t) => ipcRenderer.invoke('custom-tool-save', t),
   customToolDelete: (id) => ipcRenderer.invoke('custom-tool-delete', id),
   // 记忆时间线

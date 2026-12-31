@@ -25,7 +25,7 @@ import type { AgentEvent, ChatMsg, Conversation } from '../shared/types';
 import { resolveEnginePolicy } from '../shared/types';
 import { runAgentLoop, compactHistory, trimHistoryToTokenBudget, estTokenCount, compactWithSpill, spillToFile } from './AgentLoop';
 import { currentProvider, priceUSD } from './glm';
-import { allTools, readOnlyTools, shellExec, enforceBackgroundOpen, guardFocus, type Tool, type ToolCtx } from './tools';
+import { allTools, readOnlyTools, filterDisabledTools, shellExec, enforceBackgroundOpen, guardFocus, type Tool, type ToolCtx } from './tools';
 import { repoMapHint } from './repo-map';
 import { VISUAL_VERIFY_HINT } from './visual-verify';
 import { INTENT_LEDGER_HINT } from './intent-ledger';
@@ -442,7 +442,8 @@ export class DirectV2Engine implements Engine {
     // 归因→策略:冷却中的工具本轮不暴露(见 failure-policy),避免对着坏工具反复烧轮次。
     const liveTools = [...allTools(channel), ...(await mcp.directTools(2000, conv.cwd))]
       .filter((t) => !isToolCoolingDown(conv.id, t.name));
-    const tools = [...liveTools, codemodeTool];
+    // 工具开关:设置页关掉的工具(含 codemode / MCP 工具)在此统一移除
+    const tools = filterDisabledTools([...liveTools, codemodeTool]);
 
     // ── 构建 systemPrompt(与 v1 共享 base,追加 v2 能力描述)──
     const goalSection = conv.goal

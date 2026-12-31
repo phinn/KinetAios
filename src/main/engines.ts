@@ -16,7 +16,7 @@ import { runAgentLoop, compactHistory, compactWithSpill, budgetCrossTurnHistory 
 import { trackFileOpFromToolEvent } from './AgentLoop';
 import { currentProvider, priceUSD, type Provider } from './glm';
 import * as store from './store';
-import { allTools, readOnlyTools, type SpawnScopeConfig, type ToolCtx, type SubEngine } from './tools';
+import { allTools, readOnlyTools, filterDisabledTools, type SpawnScopeConfig, type ToolCtx, type SubEngine } from './tools';
 import { repoMapHint } from './repo-map';
 import { VISUAL_VERIFY_HINT } from './visual-verify';
 import { INTENT_LEDGER_HINT } from './intent-ledger';
@@ -641,7 +641,8 @@ function skillCatalogSection(): string {
     // 归因→策略:连续失败的工具本轮冷却(不暴露给模型),复盘指令拼进本轮 userInput。
     const liveTools = [...allTools(conv.feishuKey ? 'feishu' : conv.wecomKey ? 'wecom' : undefined), ...(await mcp.directTools(2000, conv.cwd))]
       .filter((t) => !isToolCoolingDown(conv.id, t.name));
-    const tools = [...liveTools, codemodeTool];
+    // 工具开关:设置页关掉的工具(含 codemode / MCP 工具)在此统一移除
+    const tools = filterDisabledTools([...liveTools, codemodeTool]);
     const failureNote = pullFailureDirective(conv.id);
     // codemode 的嵌套工具表:沙箱脚本可调用的工具 = 本会话全量(审批/沙箱/隐私闸由各工具自身把关)。
     // Nested tools for codemode scripts = this conversation's full tool set (each tool keeps its own gates).

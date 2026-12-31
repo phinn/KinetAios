@@ -155,6 +155,10 @@ export function register(): void {
     s.goalMaxCostUSD = norm(s.goalMaxCostUSD, 0);
     s.goalFailover5hEnabled = Boolean(s.goalFailover5hEnabled);
     s.goalFailover5hPct = Math.min(100, Math.max(50, Math.floor(norm(s.goalFailover5hPct, 100))));
+    // 工具开关归一化:去重 + 只留非空字符串;主路径 allTools/各引擎按此字段过滤工具
+    s.disabledTools = Array.isArray(s.disabledTools)
+      ? [...new Set(s.disabledTools.filter((x): x is string => typeof x === 'string' && !!x.trim()))]
+      : [];
     // 登录门禁:凭据只走 auth:setup 专用通道,整包保存一律剥离(渲染层拿着旧内存快照
     // 稍后保存时会把 main 侧刚写入的 passHash 冲回旧值)。锁定开关也走 auth:setup。
     // Auth credentials only change via the auth:setup channel; the bulk

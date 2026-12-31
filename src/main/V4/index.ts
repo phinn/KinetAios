@@ -11,7 +11,7 @@
 import type { AgentEvent, ChatMsg, Conversation, SandboxMode } from '../../shared/types';
 import { resolveEnginePolicy } from '../../shared/types';
 import { currentProvider, type Provider } from '../glm';
-import { allTools, readOnlyTools, type ToolCtx } from '../tools';
+import { allTools, filterDisabledTools, readOnlyTools, type ToolCtx } from '../tools';
 import { getSettings, snapshot } from '../settings';
 import { resolveModelCaps } from '../model-caps';
 import { withExecRoute } from '../model-router';
@@ -149,7 +149,7 @@ export class DirectV4Engine implements Engine {
     // ── 上下文策略(V4 独立策略包,起步值与 V3 相同)──
     const policy = resolveEnginePolicy('directV4', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget, resolveModelCaps(snap.model, getSettings()));
 
-    const tools = [...allTools(), ...(await mcp.directTools(2000))];
+    const tools = filterDisabledTools([...allTools(), ...(await mcp.directTools(2000))]);
 
     const refSection = refBlock ?? '';
     const crossCtx = conv.crossEngineContext;

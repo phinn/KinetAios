@@ -18,7 +18,7 @@
 import type { AgentEvent, ChatMsg, Conversation, SandboxMode } from '../../shared/types';
 import { resolveEnginePolicy } from '../../shared/types';
 import { currentProvider, priceUSD, type Provider } from '../glm';
-import { allTools, readOnlyTools, type ToolCtx } from '../tools';
+import { allTools, readOnlyTools, filterDisabledTools, type ToolCtx } from '../tools';
 import { getSettings, snapshot } from '../settings';
 import { resolveModelCaps } from '../model-caps';
 import { withExecRoute } from '../model-router';
@@ -245,7 +245,8 @@ export class DirectV3Engine implements Engine {
     const policy = resolveEnginePolicy('directV3', conv.contextMode, getSettings().v2ModelWindow, getSettings().v2BudgetRatio, getSettings().hifiContextBudget, resolveModelCaps(snap.model, getSettings()));
 
     // ── 工具集 ──
-    const tools = [...allTools(), ...(await mcp.directTools(2000))];
+    // 工具开关:设置页关掉的工具(含 MCP 工具)在此统一移除
+    const tools = filterDisabledTools([...allTools(), ...(await mcp.directTools(2000))]);
 
     // ── 构建 user input ──
     const refSection = refBlock ?? '';
