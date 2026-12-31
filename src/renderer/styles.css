@@ -1680,6 +1680,12 @@ li.sb-proj.sb-has-running .sb-proj-head .sb-pname::before {
 .cht:active { transform: scale(0.94); }
 .cht:hover { color: var(--text); background: var(--surface-chip-hover, var(--bg-elev)); }
 .cht.active { color: var(--text); background: var(--surface-chip-active, var(--bg-elev)); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+/* header 图标 svg 硬约束:svg 的 width/height 属性可被任何 CSS 覆盖(2026-12-31 实锤塌成 1-2px 点),
+   此处按选择器钉死尺寸 + 禁 flex 收缩,保证任何主题/缩放/挤压下图标不再消失。 */
+.cht svg, .ch-icon svg, .ch-pill svg, .ch-cwd svg {
+  width: 14px; height: 14px; flex-shrink: 0; min-width: 14px; min-height: 14px; display: block;
+}
+.ch-pill svg { width: 12px; height: 12px; min-width: 12px; min-height: 12px; } /* 胶囊内 chevron 略小 */
 
 /* chat-content 包 #turns + #input;chat-files-pane 内联文件浏览器。两者互斥(由 tab 切换)。 */
 .chat-content { flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative; }
